@@ -1,0 +1,15 @@
+{
+  "version": "1.0",
+  "blueprintId": "System.Ai.AgentQuality",
+  "majorVersion": 1,
+  "latestVersion": "1.0.0",
+  "description": "Agent quality on a MeshBoard, for any tenant that operates agents (AB#10051). An agent-quality collector (for example\nocto-claude-pm agent_quality.py --publish-octomesh, a client-credentials client) writes the five agent-quality types\nof System.Ai 4.14.0 into the tenant; this blueprint seeds the board and the queries that read them. It writes no\ndata itself.\n\nSeeds:\n- MeshBoard \u0022Agent quality\u0022 (rtWellKnownName agent-quality): one table per collector source (kassandra, reviewApp,\n  codeRabbit, refusals, reopen, mergeQueue, cycle, evals, mergeGuard) with one row per release, calendar month and\n  MetricKey; the worse marks (rows \u003Ctable\u003E.\u003Ccolumn\u003E.worse with Count 1, written by the collector, not computed by the\n  board); the stale notice (publications in the last 36 hours, 0 = stale, and the newest publication with Partial in\n  red); the agent incidents (Missing and older than 7 days, and all incidents with TrackerRef, RuleId, OccurredAt,\n  ScenarioStatus and CoveredByScenarioId); the eval results per case; the releases; and the legend \u0022a green eval row\n  is no proof that a rule change is harmless\u0022.\n- Five runtime queries (System/SimpleRtQuery) over AgentQualityMetric, AgentQualityPublication, AgentIncident,\n  AgentEvalResult and AgentDefinitionRelease.\n\nThe \u0022last 36 hours\u0022 and \u0022older than 7 days\u0022 filters use the server-side comparison value @now(\u003Cminutes\u003E), so they do\nnot depend on a board time filter (the board has none).\n\nIt seeds no client, role, pipeline, configuration or secret: the collector client and its rights are set up per\ntenant (concept docs/concepts/agent-operations-model.md, section 8). Not service-managed: a tenant gets it only with\nInstallBlueprint, and UninstallBlueprint removes the board and the queries again.\n",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "directoryPath": "blueprints/v1/s/System.Ai.AgentQuality/1/System.Ai.AgentQuality-1.0.0",
+      "publishedAt": "2026-11-29T08:21:42.8306268Z"
+    }
+  ],
+  "updatedAt": "2026-11-29T08:21:42.8310794Z"
+}
