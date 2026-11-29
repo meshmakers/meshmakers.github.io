@@ -1,0 +1,15 @@
+{
+  "version": "1.0",
+  "blueprintId": "System.Ai.Starter",
+  "majorVersion": 1,
+  "latestVersion": "1.2.0",
+  "description": "What a new tenant needs to build apps with an AI assistant, in one install (AB#9570, Feature\nAB#8452). It brings, through its dependency on System.Ai.Builder, the OctoMesh builder\nknowledge (the knowledge pages an MCP client finds with knowledge_search / knowledge_get) and,\nsince 1.1.0 (AB#9573), the builder agent: the Agent \u0022Builder\u0022 (autonomy ProposeOnly), its Mandate\n(write mode Propose) and its service-account client agent-builder, seeded by System.Ai.Builder\n1.2.0. The tenant\u0027s first user finds both without a further install or role assignment.\nSince 1.2.0 (AB#8452) the floor is System.Ai.Builder 1.2.1 (guided-session fixes of the builder\npages, AB#8493), and a tenant created with this blueprint (REST/octo-cli blueprintId, MCP\ncreate_tenant starter=true) gets Communication and AI enabled and its default deployment site\nand Mesh Adapter deployed by the platform (communication controller, AB#9578 and AB#8452).\n\nThe blueprint carries no seed of its own: everything comes from its dependencies, which the\nengine installs first (System.Ai.Builder is then listed with IsDependency=true).\n\nPrerequisites: none when the tenant is created with this blueprint (see above). Installed into an\nexisting tenant, the platform enables Communication and AI as well, but deploys the site and\nadapter only when it had to enable Communication for this install. The MCP tool create_tenant with starter=true runs the whole sequence\nfor a new tenant: create, install this blueprint first, wait for the platform enable (or enable itself as a fallback\nand deploy the default site and adapter), and checks\nthe ready state (builder agent enabled, knowledge page app-index present).\n\nNot service-managed: the AI service applies only System.Ai.Default; a tenant gets this blueprint\nonly with InstallBlueprint (or create_tenant starter=true), and UninstallBlueprint removes it.\n",
+  "versions": [
+    {
+      "version": "1.2.0",
+      "directoryPath": "blueprints/v1/s/System.Ai.Starter/1/System.Ai.Starter-1.2.0",
+      "publishedAt": "2026-11-29T08:21:16.1144942Z"
+    }
+  ],
+  "updatedAt": "2026-11-29T08:21:16.1151709Z"
+}
