@@ -1,0 +1,37 @@
+$schema: https://schemas.meshmakers.cloud/blueprint-meta.schema.json
+blueprintId: System.Ai.AgentQuality-1.0.0
+description: |
+  Agent quality on a MeshBoard, for any tenant that operates agents (AB#10051). An agent-quality collector (for example
+  octo-claude-pm agent_quality.py --publish-octomesh, a client-credentials client) writes the five agent-quality types
+  of System.Ai 4.14.0 into the tenant; this blueprint seeds the board and the queries that read them. It writes no
+  data itself.
+
+  Seeds:
+  - MeshBoard "Agent quality" (rtWellKnownName agent-quality): one table per collector source (kassandra, reviewApp,
+    codeRabbit, refusals, reopen, mergeQueue, cycle, evals, mergeGuard) with one row per release, calendar month and
+    MetricKey; the worse marks (rows <table>.<column>.worse with Count 1, written by the collector, not computed by the
+    board); the stale notice (publications in the last 36 hours, 0 = stale, and the newest publication with Partial in
+    red); the agent incidents (Missing and older than 7 days, and all incidents with TrackerRef, RuleId, OccurredAt,
+    ScenarioStatus and CoveredByScenarioId); the eval results per case; the releases; and the legend "a green eval row
+    is no proof that a rule change is harmless".
+  - Five runtime queries (System/SimpleRtQuery) over AgentQualityMetric, AgentQualityPublication, AgentIncident,
+    AgentEvalResult and AgentDefinitionRelease.
+
+  The "last 36 hours" and "older than 7 days" filters use the server-side comparison value @now(<minutes>), so they do
+  not depend on a board time filter (the board has none).
+
+  It seeds no client, role, pipeline, configuration or secret: the collector client and its rights are set up per
+  tenant (concept docs/concepts/agent-operations-model.md, section 8). Not service-managed: a tenant gets it only with
+  InstallBlueprint, and UninstallBlueprint removes the board and the queries again.
+
+# System.Ai 4.14 brings the five agent-quality types; System.UI 2.2 is the floor of Dashboard/DashboardWidget with the
+# Config JSON the widgets here use (table, kpi, markdown) - the same floor as the other boards seeded by blueprints.
+# Both models are service-managed and already on an AI tenant.
+ckModelDependencies:
+  - System.Ai-[4.14,5.0)
+  - System.UI-[2.2,3.0)
+
+# One file per concern; the engine merges them before importing.
+seedDataPaths:
+  - seed-data/queries.yaml
+  - seed-data/board-quality.yaml
