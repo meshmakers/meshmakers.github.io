@@ -1,0 +1,295 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# Booking layer of the accounting app (Epic AB#6031, Feature AB#5590). Concept: docs/concepts/booking-layer.md.
+#
+# Milestone M1 (AB#5591, KARL+ C-02): client activation. A client is the client TENANT; its master data is the
+# CompanyProfile singleton (ProfitDeterminationMethod, ChartOfAccountsName, BmdClientNumber) plus the VAT return basis
+# of VatReturnSettings (AB#7512 - the one source of truth for Soll/Ist, no second VAT basis attribute).
+#
+# Route: POST /activateBookingClient (AccountingManagement only; any other caller gets 403 from the trigger)
+#   body {}                 activate when every mandatory field is set (stamps CompanyProfile/BookingActivatedAt)
+#   body { "dryRun": true } report readiness and the derived flags, write nothing
+# Response (and the execution's OutputData): { dryRun, activated, plan: { ready, missing[], alreadyActive,
+#   activatedAt, profitDeterminationMethod, vatReturnBasis, bookingTiming, vatOnReceipt, profileRtId } }.
+# Idempotent: a client that already carries BookingActivatedAt is never written again (the first timestamp stays).
+#
+# The planner (ExecuteCSharp@1 "AB#5591 plan booking client activation") is fixture-tested by
+# scripts/booking_client_activation_test.py through scripts/extraction-check-harness; the same test pins the route,
+# the role gate, the dry-run gate, the service account (AB#7800) and the explicit-null arguments (AB#8944).
+# Post-install: DeployDataFlow "Booking Layer".
+dependencies:
+  - Meshmakers.Accounting-[3.21.0,4.0)
+  - System.Communication-[4.5,5.0)
+  - System.Identity-[3.0,4.0)
+  - System.UI-[2.2,3.0)
+entities:
+  - rtId: aa00000000000000005591a0
+    ckTypeId: System.Communication/DataFlow
+    attributes:
+      - id: System/Name
+        value: Booking Layer
+      - id: System/Description
+        value: 'Booking layer of the accounting app (Feature AB#5590): client activation (AB#5591), creditor master data (AB#5592: /suggestCreditors, /confirmCreditor) and the chart-of-accounts, tax-code and booking-rule import (AB#5593: /importChartOfAccounts). Concept: docs/concepts/booking-layer.md'
+  - rtId: aa00000000000000005591a1
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # AB#7800: runs as the blueprint pipeline identity (ServiceAccountConfig, AccountingManagement) instead of
+      # the adapter account octo-pipeline-sa-*; it writes CompanyProfile/BookingActivatedAt.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: aa00000000000000005591a0
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: Activate Booking Client
+      - id: System/Description
+        value: 'AB#5591: checks the mandatory client master data and activates the client for the booking layer (POST /activateBookingClient, dryRun supported)'
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: |-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /activateBookingClient
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+          transformations:
+            # --- 0. Request ----------------------------------------------------------------------
+            - type: SetPrimitiveValue@1
+              description: Default mode writes
+              targetPath: $.dryRun
+              value: false
+              valueType: Boolean
+            - type: SelectByPath@1
+              description: Take the caller's dryRun flag when present
+              selectPath:
+                - path: $.body.dryRun
+                  targetPath: $.dryRun
+
+            # --- 1. Load the client master data ---------------------------------------------------
+            - type: GetRtEntitiesByType@1
+              description: The company profile singleton (client master data)
+              ckTypeId: Meshmakers.Accounting/CompanyProfile
+              targetPath: $.bkProfiles
+              take: 10
+            - type: GetRtEntitiesByType@1
+              description: The VAT return settings singleton (VAT basis, AB#7512)
+              ckTypeId: Meshmakers.Accounting/VatReturnSettings
+              targetPath: $.bkVat
+              take: 10
+            # AB#5593: the activation needs an imported chart of accounts and tax codes - one of each is enough here.
+            - type: GetRtEntitiesByType@1
+              description: Any imported ledger account (AB#5593)
+              ckTypeId: Meshmakers.Accounting/LedgerAccount
+              targetPath: $.bkAccounts
+              take: 1
+            - type: GetRtEntitiesByType@1
+              description: Any imported tax code (AB#5593)
+              ckTypeId: Meshmakers.Accounting/TaxCode
+              targetPath: $.bkTaxCodes
+              take: 1
+
+            # --- 2. Plan ---------------------------------------------------------------------------
+            - type: WriteJson@1
+              description: Script arguments start as explicit null (AB#8944 - a missing path logs a warning per run)
+              targetPath: $.bkArg
+              jsonString: '{"profiles":null,"vatSettings":null,"ledgerAccounts":null,"taxCodes":null}'
+            - type: SelectByPath@1
+              description: Copy the loaded entities that are present (missing or null ones stay null, AB#8944)
+              selectPath:
+                - path: $.bkProfiles.Items
+                  targetPath: $.bkArg.profiles
+                - path: $.bkVat.Items
+                  targetPath: $.bkArg.vatSettings
+                - path: $.bkAccounts.Items
+                  targetPath: $.bkArg.ledgerAccounts
+                - path: $.bkTaxCodes.Items
+                  targetPath: $.bkArg.taxCodes
+            # AB#5591: tested by scripts/booking_client_activation_test.py through scripts/extraction-check-harness
+            # (the node is located by this description).
+            - type: ExecuteCSharp@1
+              description: AB#5591 plan booking client activation
+              timeoutMs: 30000
+              usings:
+                - System
+                - System.Linq
+                - System.Text.Json
+                - System.Collections.Generic
+                - System.Globalization
+              returnType: String
+              arguments:
+                - name: profiles
+                  valuePath: $.bkArg.profiles
+                  dataType: RecordArray
+                - name: vatSettings
+                  valuePath: $.bkArg.vatSettings
+                  dataType: RecordArray
+                - name: ledgerAccounts
+                  valuePath: $.bkArg.ledgerAccounts
+                  dataType: RecordArray
+                - name: taxCodes
+                  valuePath: $.bkArg.taxCodes
+                  dataType: RecordArray
+              targetPath: $.planJson
+              code: |
+                var inv = CultureInfo.InvariantCulture;
+                var styles = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal;
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e =>
+                  e.ValueKind == JsonValueKind.String ? e.GetString()
+                  : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null
+                  : e.ToString();
+                // Enum attribute: the int key or the value's NAME; anything else (unknown key or name) = unset.
+                Func<JsonElement, string[], string> EnumName = (e, names) => {
+                  var s = Str(e);
+                  if (string.IsNullOrWhiteSpace(s)) return null;
+                  s = s.Trim();
+                  int k;
+                  if (int.TryParse(s, NumberStyles.Integer, inv, out k)) return k >= 0 && k < names.Length ? names[k] : null;
+                  return names.FirstOrDefault(n => string.Equals(n, s, StringComparison.OrdinalIgnoreCase));
+                };
+                Func<object[], List<JsonElement>> Rows = a =>
+                  (a ?? new object[0]).Select(El).Where(x => x.ValueKind == JsonValueKind.Object).ToList();
+                Func<JsonElement, string, string> A = (e, n) => Str(Prop(Prop(e, "Attributes"), n));
+
+                var methods = new[] { "BALANCESHEET", "ASSETSBALANCE", "INCOMEEXPENSE" };
+                var bases = new[] { "AGREEDCONSIDERATION", "RECEIVEDCONSIDERATION" };
+
+                // The profile: the singleton by its well-known name, else the only/first one.
+                var P = Rows(profiles);
+                var prof = P.FirstOrDefault(e => Str(Prop(e, "RtWellKnownName")) == "CompanyProfile");
+                if (prof.ValueKind != JsonValueKind.Object) prof = P.FirstOrDefault();
+                // The VAT return settings: the seeded entity (aa..7512) wins, as in the app (pickVatReturnSettings).
+                var V = Rows(vatSettings);
+                var vat = V.FirstOrDefault(e => Str(Prop(e, "RtId")) == "aa0000000000000000007512");
+                if (vat.ValueKind != JsonValueKind.Object) vat = V.FirstOrDefault(e => Str(Prop(e, "RtWellKnownName")) == "VatReturnSettings");
+                if (vat.ValueKind != JsonValueKind.Object) vat = V.FirstOrDefault();
+
+                var missing = new List<string>();
+                string profileRtId = null, method = null, activatedAt = null;
+                if (prof.ValueKind != JsonValueKind.Object) {
+                  missing.Add("CompanyProfile");
+                } else {
+                  profileRtId = Str(Prop(prof, "RtId"));
+                  method = EnumName(Prop(Prop(prof, "Attributes"), "ProfitDeterminationMethod"), methods);
+                  if (method == null) missing.Add("ProfitDeterminationMethod");
+                  if (string.IsNullOrWhiteSpace(A(prof, "ChartOfAccountsName"))) missing.Add("ChartOfAccountsName");
+                  if (string.IsNullOrWhiteSpace(A(prof, "BmdClientNumber"))) missing.Add("BmdClientNumber");
+                  DateTime d; var act = A(prof, "BookingActivatedAt");
+                  // Any stored value counts as active (fail closed); the parse only formats it.
+                  if (!string.IsNullOrWhiteSpace(act))
+                    activatedAt = DateTime.TryParse(act, inv, styles, out d) ? d.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", inv) : act;
+                }
+                // The VAT basis is the VAT return setting (AB#7512); unset counts as missing here, although the VAT
+                // estimate reads unset as Soll - activation needs a deliberate choice.
+                var basis = vat.ValueKind == JsonValueKind.Object ? EnumName(Prop(Prop(vat, "Attributes"), "VatReturnBasis"), bases) : null;
+                if (basis == null) missing.Add("VatReturnBasis");
+                // AB#5593: bookings need the imported chart of accounts and tax codes (POST /importChartOfAccounts).
+                if (Rows(ledgerAccounts).Count == 0) missing.Add("LedgerAccount");
+                if (Rows(taxCodes).Count == 0) missing.Add("TaxCode");
+
+                bool ready = missing.Count == 0;
+                bool alreadyActive = activatedAt != null;
+                return JsonSerializer.Serialize(new {
+                  ready = ready,
+                  missing = missing,
+                  alreadyActive = alreadyActive,
+                  activatedAt = activatedAt,
+                  // Written only when ready and not active yet: the first activation timestamp is kept.
+                  write = ready && !alreadyActive,
+                  profileRtId = profileRtId,
+                  profitDeterminationMethod = method,
+                  vatReturnBasis = basis,
+                  // Hold flag (E-02): income/expense accounting (section 4 para 3 EStG) books at payment.
+                  bookingTiming = method == null ? null : (method == "INCOMEEXPENSE" ? "PAYMENT" : "DOCUMENT"),
+                  // Input-VAT logic (E-05): Istbesteuerung moves the VAT to the payment.
+                  vatOnReceipt = basis == null ? (bool?)null : basis == "RECEIVEDCONSIDERATION"
+                });
+            - type: WriteJson@1
+              description: Parse the plan
+              targetPath: $.plan
+              jsonStringPath: $.planJson
+            - type: SetPrimitiveValue@1
+              description: Release the plan string
+              targetPath: $.planJson
+              value: ''
+              valueType: String
+
+            # --- 3. Write (never on a dry run, never when something is missing or already active) -------
+            - type: SetPrimitiveValue@1
+              description: Nothing written yet
+              targetPath: $.activated
+              value: false
+              valueType: Boolean
+            - type: If@1
+              description: Not a dry run
+              path: $.dryRun
+              operator: NotEquals
+              value: true
+              valueType: Boolean
+              transformations:
+                - type: If@1
+                  description: Ready and not active yet
+                  path: $.plan.write
+                  operator: Equals
+                  value: true
+                  valueType: Boolean
+                  transformations:
+                    - type: DateTime@1
+                      description: Activation instant (UTC)
+                      operation: Now
+                      targetPath: $.bkNow
+                    - type: CreateUpdateInfo@1
+                      description: Stamp BookingActivatedAt on the company profile
+                      targetPath: $.bkUpd
+                      targetValueKind: Array
+                      targetValueWriteMode: Overwrite
+                      updateKind: Update
+                      ckTypeId: Meshmakers.Accounting/CompanyProfile
+                      rtIdPath: $.plan.profileRtId
+                      attributeUpdates:
+                        - attributeName: BookingActivatedAt
+                          attributeValueType: DateTime
+                          valuePath: $.bkNow
+                    - type: ApplyChanges@2
+                      description: Persist the activation
+                      entityUpdatesPath: $.bkUpd
+                    - type: SetPrimitiveValue@1
+                      description: Activated by this run
+                      targetPath: $.activated
+                      value: true
+                      valueType: Boolean
+                    - type: SelectByPath@1
+                      description: Report the stamped instant
+                      selectPath:
+                        - path: $.bkNow
+                          targetPath: $.plan.activatedAt
+
+            # --- 4. Result: the HTTP response is the whole data context - reduce it -------------------
+            - type: Project@1
+              description: Keep the mode, the write flag and the plan only
+              clear: true
+              fields:
+                - path: $.dryRun
+                  inclusion: true
+                - path: $.activated
+                  inclusion: true
+                - path: $.plan
+                  inclusion: true
+            - type: SetPipelineExecutionResult@1
+              description: Persist the result as OutputData
+              path: $
