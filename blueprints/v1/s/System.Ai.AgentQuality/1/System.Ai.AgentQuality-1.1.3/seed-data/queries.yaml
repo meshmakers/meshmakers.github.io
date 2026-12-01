@@ -1,0 +1,186 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - System.Ai-[4.14,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  # Every AgentQualityMetric row, newest month and release first; the widgets filter by MetricKey.
+  - rtId: 6a27aa510000000000000010
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-quality-metrics'
+    - id: System/Description
+      value: 'Every AgentQualityMetric row, newest month and release first; the widgets filter by MetricKey.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentQualityMetric'
+    - id: System/Query.Columns
+      value:
+      - releaseVersion
+      - periodStart
+      - metricKey
+      - dimension
+      - value
+      - n
+      - count
+      - unit
+      - agentType
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'periodStart'
+        - id: System/SortOrder
+          value: 2
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'releaseVersion'
+        - id: System/SortOrder
+          value: 2
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'metricKey'
+        - id: System/SortOrder
+          value: 1
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'dimension'
+        - id: System/SortOrder
+          value: 1
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  # Every collector run, newest first.
+  - rtId: 6a27aa510000000000000011
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-quality-publications'
+    - id: System/Description
+      value: 'Every collector run, newest first.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentQualityPublication'
+    - id: System/Query.Columns
+      value:
+      - asOf
+      - publicationStatus
+      - collectorVersion
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'asOf'
+        - id: System/SortOrder
+          value: 2
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  # Every agent incident, oldest first.
+  - rtId: 6a27aa510000000000000012
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-quality-incidents'
+    - id: System/Description
+      value: 'Every agent incident, oldest first.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentIncident'
+    - id: System/Query.Columns
+      value:
+      - trackerRef
+      - ruleId
+      - occurredAt
+      - scenarioStatus
+      - coveredByScenarioId
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'occurredAt'
+        - id: System/SortOrder
+          value: 1
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  # Every eval case result, newest run first.
+  - rtId: 6a27aa510000000000000013
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-quality-eval-results'
+    - id: System/Description
+      value: 'Every eval case result, newest run first.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentEvalResult'
+    - id: System/Query.Columns
+      value:
+      - releaseVersion
+      - scenarioId
+      - agentType
+      - model
+      - runAt
+      - runs
+      - passed
+      - costUsd
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'runAt'
+        - id: System/SortOrder
+          value: 2
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'scenarioId'
+        - id: System/SortOrder
+          value: 1
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  # Every release of agent definitions, newest first.
+  - rtId: 6a27aa510000000000000014
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-quality-releases'
+    - id: System/Description
+      value: 'Every release of agent definitions, newest first.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentDefinitionRelease'
+    - id: System/Query.Columns
+      value:
+      - releaseVersion
+      - releasedAt
+      - sourceRepo
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'releasedAt'
+        - id: System/SortOrder
+          value: 2
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
