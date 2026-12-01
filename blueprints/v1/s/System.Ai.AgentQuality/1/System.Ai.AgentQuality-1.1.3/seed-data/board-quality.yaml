@@ -1,0 +1,518 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - System.Ai-[4.14,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  - rtId: 6a27aa510000000000000001
+    ckTypeId: System.UI/Dashboard
+    rtWellKnownName: agent-quality
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'Agent quality'
+    - id: System/Description
+      value: |-
+        Agent quality per release and month, worse marks, incidents and the newest collector run.
+        ---MESHBOARD_VARIABLES---
+        {"timeZoneMode":"utc"}
+    - id: System.UI/Dashboard.Columns
+      value: 6
+    - id: System.UI/Dashboard.RowHeight
+      value: 200
+    - id: System.UI/Dashboard.Gap
+      value: 16
+
+  - rtId: 6a27aa510000000000000020
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'How to read this board'
+    - id: System.UI/DashboardWidget.Type
+      value: 'markdown'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'static'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: ''
+    - id: System.UI/DashboardWidget.Config
+      value: '{"content":"**Agent quality per release and month.** One table per source of the agent-quality collector: one row per\nrelease, calendar month (UTC) and metric; `N` is the sample size behind the value.\n\n**Worse marks** are written by the collector as rows `<table>.<column>.worse` (Count 1 = worse than the median of the\nprevious three releases with at least 5 data points each, by at least 25 % and a minimum amount). The board shows them;\nit does not compute them.\n\n**Stale:** the data is stale when *Publications in the last 36 h* shows 0 or the newest publication is *Partial*.\n\n**Incidents:** *Missing, older than 7 days* lists the agent incidents that no eval case or test covers and that are more\nthan 7 days old; *All incidents* lists every one with its covering case or test.\n\n**A green eval row is no proof that a rule change is harmless.**","padding":"12px"}'
+
+  # Stale notice, part 1: 0 runs in the last 36 hours (@now is evaluated by the server).
+  - rtId: 6a27aa510000000000000021
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Publications in the last 36 h'
+    - id: System.UI/DashboardWidget.Type
+      value: 'kpi'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 1
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000011'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"valueAttribute":"_count","queryMode":"simpleCount","icon":"clock","description":"0 = stale: no collector run in the last 36 hours.","filters":[{"attributePath":"asOf","operator":"GREATER_EQUAL_THAN","comparisonValue":"@now(-2160)"}],"queryName":"agent-quality-publications","queryRtId":"6a27aa510000000000000011","queryFamily":"runtime"}'
+
+  # Stale notice, part 2: the newest run, Partial in red.
+  - rtId: 6a27aa510000000000000022
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Newest publication'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 5
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 2
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000011'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"asOf","title":"As of","dataType":"date"},{"field":"publicationStatus","title":"Status","valueLabels":{"Ok":{"label":"Ok","color":"var(--kendo-color-success)"},"Partial":{"label":"Partial - stale","color":"var(--kendo-color-error)"},"Stale":{"label":"Stale","color":"var(--kendo-color-error)"},"OK":{"label":"Ok","color":"var(--kendo-color-success)"},"PARTIAL":{"label":"Partial - stale","color":"var(--kendo-color-error)"},"STALE":{"label":"Stale","color":"var(--kendo-color-error)"}}},{"field":"collectorVersion","title":"Collector"}],"filters":[],"pageSize":1,"sortable":false,"description":"Partial (red) = stale: a source was missing or the run reported errors.","queryName":"agent-quality-publications","queryRtId":"6a27aa510000000000000011","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000023
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Worse marks'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"\\.worse$"},{"attributePath":"count","operator":"EQUALS","comparisonValue":"1"}],"pageSize":10,"sortable":true,"description":"Rows <table>.<column>.worse with Count 1, written by the collector.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000051
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Missing, older than 7 days'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000012'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"trackerRef","title":"Bug"},{"field":"ruleId","title":"Rule"},{"field":"occurredAt","title":"Occurred","dataType":"date"},{"field":"scenarioStatus","title":"Scenario","valueLabels":{"Covered":{"label":"Covered","color":"var(--kendo-color-success)"},"Missing":{"label":"Missing","color":"var(--kendo-color-error)"},"COVERED":{"label":"Covered","color":"var(--kendo-color-success)"},"MISSING":{"label":"Missing","color":"var(--kendo-color-error)"}}}],"filters":[{"attributePath":"scenarioStatus","operator":"EQUALS","comparisonValue":"MISSING"},{"attributePath":"occurredAt","operator":"LESS_THAN","comparisonValue":"@now(-10080)"}],"pageSize":10,"sortable":true,"description":"No covering eval case or test, and more than 7 days old.","queryName":"agent-quality-incidents","queryRtId":"6a27aa510000000000000012","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000052
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'All incidents'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000012'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"trackerRef","title":"Bug"},{"field":"ruleId","title":"Rule"},{"field":"occurredAt","title":"Occurred","dataType":"date"},{"field":"scenarioStatus","title":"Scenario","valueLabels":{"Covered":{"label":"Covered","color":"var(--kendo-color-success)"},"Missing":{"label":"Missing","color":"var(--kendo-color-error)"},"COVERED":{"label":"Covered","color":"var(--kendo-color-success)"},"MISSING":{"label":"Missing","color":"var(--kendo-color-error)"}}},{"field":"coveredByScenarioId","title":"Covered by"}],"filters":[],"pageSize":10,"sortable":true,"description":"Missing (red) = no eval case or test names the incident yet.","queryName":"agent-quality-incidents","queryRtId":"6a27aa510000000000000012","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000030
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Kassandra per branch'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^kassandra\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"Local review per branch; worse: share of blocking rounds.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000031
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Review app per PR'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 6
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^reviewApp\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"meshmakers-review per PR; worse: blocking findings per PR.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000032
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'CodeRabbit per PR'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 6
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^codeRabbit\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"Authors CodeRabbit reviews; worse: changes requested per PR.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000033
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Guard refusals'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 8
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^refusals\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"Per guard and rule (Dimension); worse: refusals per day.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000034
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Reopened work'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 8
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^reopen\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"Resolved items moved back to Active; worse: reopen rate.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000035
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Merge queue outcomes'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 10
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^mergeQueue\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"Worse: share not merged of the decided entries.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000036
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Cycle time'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 10
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^cycle\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"Lane and gate hours; worse: median gate hours per PR.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000037
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Stage-1 evals'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 12
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^evals\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"Newest local result per release; worse: lower pass rate.","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000038
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Merge-guard refusals'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 12
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000010'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"periodStart","title":"Month","dataType":"date"},{"field":"metricKey","title":"Metric"},{"field":"dimension","title":"Dimension"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-2"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^mergeGuard\\.[A-Za-z-]+$"}],"pageSize":10,"sortable":true,"description":"Per agent type and rule (Dimension agentType:<type>/rule:<rule>).","queryName":"agent-quality-metrics","queryRtId":"6a27aa510000000000000010","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000040
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Eval results per case'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 14
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 4
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000013'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"scenarioId","title":"Scenario"},{"field":"agentType","title":"Agent type"},{"field":"model","title":"Model"},{"field":"runAt","title":"Run at","dataType":"date"},{"field":"runs","title":"Runs","dataType":"numeric"},{"field":"passed","title":"Passed","dataType":"numeric"},{"field":"costUsd","title":"Cost USD","dataType":"numeric","format":"1.2-2"}],"filters":[],"pageSize":10,"sortable":true,"description":"A green eval row is no proof that a rule change is harmless.","queryName":"agent-quality-eval-results","queryRtId":"6a27aa510000000000000013","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000041
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000001
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Releases'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 5
+    - id: System.UI/DashboardWidget.Row
+      value: 14
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 2
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000014'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"releaseVersion","title":"Release"},{"field":"releasedAt","title":"Released","dataType":"date"}],"filters":[],"pageSize":10,"sortable":true,"queryName":"agent-quality-releases","queryRtId":"6a27aa510000000000000014","queryFamily":"runtime"}'
