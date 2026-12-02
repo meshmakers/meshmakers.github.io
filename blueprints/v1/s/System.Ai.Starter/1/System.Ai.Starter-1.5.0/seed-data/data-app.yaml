@@ -1,0 +1,178 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# The tenant's generic data app (AB#10273, Feature AB#8452): one Application the System Builder may deploy, and only it,
+# behind a proposal a person confirms (the deploy_workload grant of System.Ai.Builder pins this entity), plus the
+# app's OIDC client. Not deployed at install: DeploymentState 0, the builder (or a person) deploys it.
+#
+# Security (Tyr's conditions on AB#10273, invariant in the AB#10273 comment 6711741; dev channel since Starter 1.5.0):
+# - HelmRepository is linked explicitly to the channel repository meshmakers-apps (670...005, seeded by the
+#   service-managed System.Communication blueprint): on main-latest tenants (test-2) it is the dev channel
+#   https://meshmakers.github.io/helm-chart-build/, on release tenants the release channel https://meshmakers.github.io/apps/.
+# - ChartVersion is not seeded, i.e. empty: "the newest chart of the repository". On the dev channel the data app follows
+#   main like everything else on test-2 (Gerald 2026-12-01: test-2 always gets the newest main version, no release
+#   needed). On the release channel the builder's guard refuses the deploy until a person pins a version (Tyr's
+#   condition 3: a release tenant needs a fixed version, fail closed).
+# - ValuesYaml carries no image key and there is no Values override: the image is the chart's own (appVersion) from the
+#   registry the operator injects. ValuesYaml is a `|-` block: the platform stores the text without a trailing newline
+#   and the pin compares it exactly.
+# - ReceivesClusterSecrets false, no SecretDefaults.
+# The builder grant (seed-data/builder-agent.yaml of System.Ai.Builder 1.4.4) pins these values, the link to 670...005
+# and, through chartChannel, the repository's URL (one of the two channels, normalised, compared exactly) and the version
+# rule above; tests/SkillPages.UnitTests (DataAppSeedTests) checks that both agree.
+#
+# Starter 1.4.0 seeded an own release repository data-app-charts (68b2...0003) with ChartVersion 3.5.89, so test-2 showed
+# the old release UI. 1.5.0 drops it (the reason is in the AB#10273 dev-channel comment): nothing but the 1.4.x builder
+# grant referenced it, and a new install gets the 1.4.4 grant, which pins 670...005. An existing 1.4.0 tenant is not
+# moved by an update: the mandate's ToolGrants are tenant-owned (an update keeps the 1.4.2/1.4.3 grant, which pins
+# 68b2...0003 and 3.5.89), ChartVersion is runtime state (an update keeps 3.5.89), and the old entity may stay. The
+# builder's deploy is then refused (fail closed). Such a tenant needs a fresh tenant, or a tenant administrator who
+# replaces the grant (update_agent, or uninstall and install System.Ai.Builder), clears ChartVersion and checks that the
+# Application links only 670...005.
+#
+# URLs: ${octo.*} is substituted at install (seed time), {{...}} by the communication controller at deploy time. The
+# client's URIs and the Application's Hostname name the same host data-<tenant>.<domain>, so they cannot drift (the
+# cluster's blueprint domain and its default workload domain are the same value, as for the energy-community app).
+# The chart sets the app's redirect URI to its publicUri without a trailing slash (octo-helm-core octo-mesh-demo-app
+# APP_URI), and the tenant-scoped app uses <app>/<tenant>, so the client registers <app>, <app>/ and <app>/<tenant> for
+# redirect and post-logout; the OIDC server compares them exactly.
+# adminPanelUri is the platform-services URI of the cluster ({{service.platformServices}}, octo-helm-core AB#10273).
+# The chart passes the operator's tenantId as DEFAULT_TENANT (octo-helm-core, AB#10273), so the app opens this tenant's
+# Runtime Browser; the dev channel has it, a release tenant gets it with the version a person pins (>= 3.5.91).
+#
+# LifecycleMode stays AlwaysOn (not seeded, the default): the controller's idle watchdog hibernates only Adapters and
+# skips an OnDemand Application, so OnDemand would be a label without effect. Cost: one small web pod per tenant that
+# deployed the app.
+#
+# rtIds use the prefix 68b2 (68b0 pages, 68b1 builder agent) and never change: UpdateBlueprint finds them by id.
+dependencies:
+  - System-[2.2,3.0)
+  - System.Communication-[4.5,5.0)
+  - System.Identity-[3.0,4.0)
+entities:
+  - rtId: '68b200000000000000000001'
+    ckTypeId: System.Communication/Application
+    rtWellKnownName: data-app
+    associations:
+      - roleId: System.Communication/Hosts
+        targetRtId: '670000000000000000000001'
+        targetCkTypeId: System.Communication/DeploymentSite
+      - roleId: System.Communication/HelmRepository
+        targetRtId: '670000000000000000000005'   # meshmakers-apps: dev channel on main-latest, release channel elsewhere
+        targetCkTypeId: System.Communication/HelmRepositoryConfiguration
+    attributes:
+      - id: System/Name
+        value: Data App
+      - id: System/Description
+        value: The tenant's generic data app (Runtime Browser of every CK type). The System Builder may deploy it after a person confirms the proposal.
+      - id: System.Communication/DeploymentState
+        value: 0  # Undeployed
+      - id: System.Communication/ChartName
+        value: octo-mesh-demo-app
+      # No ChartVersion: empty = the newest chart of the channel (see above).
+      - id: System.Communication/ValuesYaml
+        value: |-
+          clientId: octo-data-app
+          adminPanelUri: '{{service.platformServices}}'
+      - id: System.Communication/ReceivesClusterSecrets
+        value: false
+      - id: System.Communication/IngressEnabled
+        value: true
+      - id: System.Communication/Hostname
+        value: 'data-${octo.tenantId}.{{domain.DEFAULT}}'
+
+  - rtId: '68b200000000000000000002'
+    ckTypeId: System.Identity/Client
+    rtWellKnownName: data-app-client
+    attributes:
+      - id: System/Enabled
+        value: true
+      - id: System.Identity/ClientId
+        value: octo-data-app
+      - id: System/Name
+        value: Data App
+      - id: System/Description
+        value: OIDC client of the tenant's data app (System.Ai.Starter). Authorization code with PKCE, no secret.
+      - id: System.Identity/ClientUri
+        value: '${octo.scheme}://data-${octo.tenantId}.${octo.domain}'
+      - id: System.Identity/ProtocolType
+        value: oidc
+      - id: System.Identity/RequireClientSecret
+        value: false
+      - id: System.Identity/Secrets
+        value: []
+      - id: System.Identity/AllowedGrantTypes
+        value:
+          - authorization_code
+      - id: System.Identity/RequirePkce
+        value: true
+      - id: System.Identity/AllowPlainTextPkce
+        value: false
+      - id: System.Identity/RequireConsent
+        value: false
+      - id: System.Identity/AllowAccessTokensViaBrowser
+        value: true
+      - id: System.Identity/AlwaysIncludeUserClaimsInIdToken
+        value: true
+      - id: System.Identity/AccessTokenType
+        value: 0   # Jwt
+      # Starter 1.4.0: both forms of the origin (the chart's APP_URI, the redirect URI of the 3.5.89 app, has no trailing
+      # slash) plus <app>/<tenant>, the redirect and post-logout URI of the tenant-scoped Data App (AB#10332,
+      # octo-frontend-libraries #406). All three name the tenant's own host and its own tenant path only.
+      - id: System.Identity/RedirectUris
+        value:
+          - ckRecordId: System.Identity/ClientUriEntry
+            attributes:
+              - id: System.Identity/Uri
+                value: '${octo.scheme}://data-${octo.tenantId}.${octo.domain}'
+              - id: System.Identity/Source
+                value: blueprint
+          - ckRecordId: System.Identity/ClientUriEntry
+            attributes:
+              - id: System.Identity/Uri
+                value: '${octo.scheme}://data-${octo.tenantId}.${octo.domain}/'
+              - id: System.Identity/Source
+                value: blueprint
+          - ckRecordId: System.Identity/ClientUriEntry
+            attributes:
+              - id: System.Identity/Uri
+                value: '${octo.scheme}://data-${octo.tenantId}.${octo.domain}/${octo.tenantId}'
+              - id: System.Identity/Source
+                value: blueprint
+      - id: System.Identity/PostLogoutRedirectUris
+        value:
+          - ckRecordId: System.Identity/ClientUriEntry
+            attributes:
+              - id: System.Identity/Uri
+                value: '${octo.scheme}://data-${octo.tenantId}.${octo.domain}'
+              - id: System.Identity/Source
+                value: blueprint
+          - ckRecordId: System.Identity/ClientUriEntry
+            attributes:
+              - id: System.Identity/Uri
+                value: '${octo.scheme}://data-${octo.tenantId}.${octo.domain}/${octo.tenantId}'
+              - id: System.Identity/Source
+                value: blueprint
+          - ckRecordId: System.Identity/ClientUriEntry
+            attributes:
+              - id: System.Identity/Uri
+                value: '${octo.scheme}://data-${octo.tenantId}.${octo.domain}/'
+              - id: System.Identity/Source
+                value: blueprint
+      - id: System.Identity/AllowedCorsOrigins
+        value:
+          - ckRecordId: System.Identity/ClientUriEntry
+            attributes:
+              - id: System.Identity/Uri
+                value: '${octo.scheme}://data-${octo.tenantId}.${octo.domain}'
+              - id: System.Identity/Source
+                value: blueprint
+      - id: System.Identity/AllowOfflineAccess
+        value: true
+      - id: System.Identity/AllowedScopes
+        value:
+          - openid
+          - profile
+          - email
+          - role
+          - octo_api
+      - id: System.Identity/AutoProvisionInChildTenants
+        value: false
