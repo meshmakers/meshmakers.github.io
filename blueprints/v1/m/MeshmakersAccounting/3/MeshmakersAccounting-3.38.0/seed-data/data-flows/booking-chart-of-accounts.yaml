@@ -1,0 +1,616 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# Booking layer, milestone M3 (AB#5593, KARL+ D-02/D-01, Feature AB#5590): POST /importChartOfAccounts imports the
+# client's tax codes, chart of accounts and booking rules (CSV) - AccountingManagement only, dry run, row errors with
+# their line, idempotent upsert by natural key under deterministic ids. Request, response, columns per kind, the id
+# rules and the import order: docs/concepts/booking-layer.md section 5 (the source; not repeated here).
+# Keep the parse step and the planner apart: the xlsx import (AB#10053) replaces only the parse step.
+# Tests: scripts/booking_chart_of_accounts_test.py (runs both scripts from this file). Post-install: DeployDataFlow
+# "Booking Layer".
+dependencies:
+  - Meshmakers.Accounting-[3.23.0,4.0)
+  - System.Communication-[4.5,5.0)
+  - System.Identity-[3.0,4.0)
+  - System.UI-[2.2,3.0)
+entities:
+  - rtId: aa00000000000000005593a1
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # AB#7800: runs as the writer service account (ServiceAccountConfig, AccountingManagement); it writes
+      # LedgerAccount, TaxCode and BookingRule, which the ENFORCE policy aa..351 reserves for AccountingManagement.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: aa00000000000000005591a0
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: Import Chart of Accounts
+      - id: System/Description
+        value: 'AB#5593: imports ledger accounts, tax codes or booking rules from a CSV (POST /importChartOfAccounts {kind, csv, scope, dryRun}); upsert by natural key, idempotent, row errors with line numbers'
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: |-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /importChartOfAccounts
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+          transformations:
+            # --- 0. Request ----------------------------------------------------------------------
+            - type: SetPrimitiveValue@1
+              description: Default mode writes
+              targetPath: $.dryRun
+              value: false
+              valueType: Boolean
+            - type: SelectByPath@1
+              description: Take the caller's dryRun flag when present
+              selectPath:
+                - path: $.body.dryRun
+                  targetPath: $.dryRun
+            - type: WriteJson@1
+              description: Script arguments start as explicit null (AB#8944 - a missing path logs a warning per run)
+              targetPath: $.impArg
+              jsonString: '{"kind":null,"csv":null,"scope":null,"rows":null,"parseError":null,"parseErrorLine":null,"accounts":null,"taxCodes":null,"rules":null}'
+            - type: SelectByPath@1
+              description: Copy the request fields that are present (missing or null ones stay null, AB#8944)
+              selectPath:
+                - path: $.body.kind
+                  targetPath: $.impArg.kind
+                - path: $.body.csv
+                  targetPath: $.impArg.csv
+                - path: $.body.scope
+                  targetPath: $.impArg.scope
+
+            # --- 1. Parse: text -> rows { line, cells[] } (replaceable by a spreadsheet node, AB#10053) ----
+            # AB#5593: tested by scripts/booking_chart_of_accounts_test.py through scripts/extraction-check-harness.
+            - type: ExecuteCSharp@1
+              description: AB#5593 parse chart-of-accounts CSV
+              timeoutMs: 30000
+              usings:
+                - System
+                - System.Linq
+                - System.Text
+                - System.Text.Json
+                - System.Collections.Generic
+              returnType: String
+              arguments:
+                - name: csv
+                  valuePath: $.impArg.csv
+                  dataType: String
+              targetPath: $.impTableJson
+              code: |
+                const int MaxRows = 5000;
+                Func<string, int, string> Fail = (code, line) => JsonSerializer.Serialize(new { error = code, errorLine = line, rows = new object[0] });
+                var text = csv ?? "";
+                if (text.Length > 0 && text[0] == (char)0xFEFF) text = text.Substring(1);
+                text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+                if (text.Trim().Length == 0) return Fail("EMPTY_FILE", 0);
+                // Delimiter: the most frequent of ; , TAB in the header line, counted outside quotes (ties: ; first).
+                // A quote opens a quoted section only at the start of a cell (after any of the three candidates);
+                // elsewhere it is text (24" Zoll). "" inside a quoted section is an escaped quote.
+                char delim = ';'; int best = -1;
+                foreach (var cand in new[] { ';', ',', '\t' }) {
+                  int n = 0; bool q = false, fresh = true;
+                  for (int j = 0; j < text.Length; j++) {
+                    char ch = text[j];
+                    if (q) { if (ch == '"') { if (j + 1 < text.Length && text[j + 1] == '"') j++; else q = false; } continue; }
+                    if (ch == '\n') break;
+                    if (ch == '"' && fresh) { q = true; fresh = false; }
+                    else if (ch == ';' || ch == ',' || ch == '\t') { if (ch == cand) n++; fresh = true; }
+                    else if (!char.IsWhiteSpace(ch)) fresh = false;
+                  }
+                  if (n > best) { best = n; delim = cand; }
+                }
+                var rows = new List<object>();
+                var cells = new List<string>(); var cell = new StringBuilder();
+                bool inq = false; int physical = 1, start = 1;
+                Action endRecord = () => {
+                  cells.Add(cell.ToString()); cell.Clear();
+                  if (cells.Any(c => c.Trim().Length > 0)) rows.Add(new { line = start, cells = cells.Select(c => c.Trim()).ToArray() });
+                  cells = new List<string>();
+                };
+                for (int i = 0; i < text.Length; i++) {
+                  char ch = text[i];
+                  if (inq) {
+                    if (ch == '"') { if (i + 1 < text.Length && text[i + 1] == '"') { cell.Append('"'); i++; } else inq = false; }
+                    else { if (ch == '\n') physical++; cell.Append(ch); }
+                  }
+                  else if (ch == '"' && cell.ToString().Trim().Length == 0) inq = true;
+                  else if (ch == delim) { cells.Add(cell.ToString()); cell.Clear(); }
+                  else if (ch == '\n') { endRecord(); if (rows.Count > MaxRows + 1) return Fail("TOO_MANY_ROWS", start); physical++; start = physical; }
+                  else cell.Append(ch);
+                }
+                if (inq) return Fail("UNTERMINATED_QUOTE", start);
+                endRecord();
+                // The header row plus at most MaxRows data rows (abuse case A10: an oversized file is refused whole).
+                if (rows.Count > MaxRows + 1) return Fail("TOO_MANY_ROWS", start);
+                return JsonSerializer.Serialize(new { error = (string)null, errorLine = 0, delimiter = delim == '\t' ? "TAB" : delim.ToString(), rows = rows });
+            - type: WriteJson@1
+              description: Parse the table
+              targetPath: $.impTable
+              jsonStringPath: $.impTableJson
+            - type: SelectByPath@1
+              description: Hand the rows and the parse error to the planner
+              selectPath:
+                - path: $.impTable.rows
+                  targetPath: $.impArg.rows
+                - path: $.impTable.error
+                  targetPath: $.impArg.parseError
+                - path: $.impTable.errorLine
+                  targetPath: $.impArg.parseErrorLine
+
+            # --- 2. Load what exists (the planner needs every kind: accounts check tax codes, rules both) ---
+            - type: GetRtEntitiesByType@1
+              description: Existing ledger accounts
+              ckTypeId: Meshmakers.Accounting/LedgerAccount
+              targetPath: $.impAccounts
+              take: 20000
+            - type: GetRtEntitiesByType@1
+              description: Existing tax codes
+              ckTypeId: Meshmakers.Accounting/TaxCode
+              targetPath: $.impTaxCodes
+              take: 20000
+            - type: GetRtEntitiesByType@1
+              description: Existing booking rules
+              ckTypeId: Meshmakers.Accounting/BookingRule
+              targetPath: $.impRules
+              take: 20000
+            - type: SelectByPath@1
+              description: Copy the loaded entities that are present (AB#8944)
+              selectPath:
+                - path: $.impAccounts.Items
+                  targetPath: $.impArg.accounts
+                - path: $.impTaxCodes.Items
+                  targetPath: $.impArg.taxCodes
+                - path: $.impRules.Items
+                  targetPath: $.impArg.rules
+
+            # --- 3. Plan ---------------------------------------------------------------------------
+            - type: ExecuteCSharp@1
+              description: AB#5593 plan chart-of-accounts import
+              timeoutMs: 60000
+              usings:
+                - System
+                - System.Linq
+                - System.Text
+                - System.Text.Json
+                - System.Collections.Generic
+                - System.Globalization
+                - System.Security.Cryptography
+              returnType: String
+              arguments:
+                - name: kind
+                  valuePath: $.impArg.kind
+                  dataType: String
+                - name: defaultScope
+                  valuePath: $.impArg.scope
+                  dataType: String
+                - name: rows
+                  valuePath: $.impArg.rows
+                  dataType: RecordArray
+                - name: parseError
+                  valuePath: $.impArg.parseError
+                  dataType: String
+                - name: parseErrorLine
+                  valuePath: $.impArg.parseErrorLine
+                  dataType: Int
+                - name: accounts
+                  valuePath: $.impArg.accounts
+                  dataType: RecordArray
+                - name: taxCodes
+                  valuePath: $.impArg.taxCodes
+                  dataType: RecordArray
+                - name: rules
+                  valuePath: $.impArg.rules
+                  dataType: RecordArray
+              targetPath: $.planJson
+              code: |
+                var inv = CultureInfo.InvariantCulture;
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e =>
+                  e.ValueKind == JsonValueKind.String ? e.GetString()
+                  : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null
+                  : e.ToString();
+                Func<object[], List<JsonElement>> Rows = a =>
+                  (a ?? new object[0]).Select(El).Where(x => x.ValueKind == JsonValueKind.Object).ToList();
+                Func<JsonElement, string, string> A = (e, n) => (Str(Prop(Prop(e, "Attributes"), n)) ?? "").Trim();
+                // Stored enum: the int key or the value's NAME; anything else = null.
+                Func<JsonElement, string, string[], string> EnumOf = (e, n, names) => {
+                  var s = A(e, n); int k;
+                  if (s == "") return null;
+                  if (int.TryParse(s, NumberStyles.Integer, inv, out k)) return k >= 0 && k < names.Length ? names[k] : null;
+                  return names.FirstOrDefault(x => string.Equals(x, s, StringComparison.OrdinalIgnoreCase));
+                };
+                Func<string, string> Id = s => {
+                  using (var h = SHA256.Create())
+                    return string.Concat(h.ComputeHash(Encoding.UTF8.GetBytes(s)).Take(12).Select(b => b.ToString("x2")));
+                };
+                // Header and value tokens: lower case, umlauts folded, letters and digits only.
+                Func<string, string> Tok = s => new string((s ?? "").ToLowerInvariant()
+                  .Replace("ä", "ae").Replace("ö", "oe").Replace("ü", "ue").Replace("ß", "ss")
+                  .Where(char.IsLetterOrDigit).ToArray());
+                Func<string, string> Norm = s => new string((s ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+
+                var kindsAcc = new[] { "ASSET", "LIABILITY", "EXPENSE", "REVENUE", "FIXEDASSET", "TAX", "OTHER" };
+                // The VatTreatment enum names in key order (CK enum vatTreatment.yaml). Only the vocabulary, never the
+                // derivation rules of AB#7513 - those stay in derive-vat-treatment.yaml alone, and its seed test refuses
+                // any other flow that spells the upper-case names, so they are written in lower case here.
+                var treatments = new[] { "domestic", "eureversecharge", "thirdcountryreversecharge", "foreignvat", "novat", "euacquisitiongoods" }
+                  .Select(s => s.ToUpperInvariant()).ToArray();
+                var directions = new[] { "INCOMING", "OUTGOING" };
+                var scopes = new[] { "PRACTICE", "CLIENT" };
+                var fields = new[] { "VATID", "IBAN", "NAME", "DEFAULT" };
+                // Accepted spellings per value (tokens, see Tok). Anything else is a row error - never guessed.
+                var kindAlias = new Dictionary<string, int> {
+                  { "asset", 0 }, { "aktiv", 0 }, { "aktivkonto", 0 },
+                  { "liability", 1 }, { "equity", 1 }, { "passiv", 1 }, { "passivkonto", 1 }, { "eigenkapital", 1 },
+                  { "expense", 2 }, { "aufwand", 2 }, { "aufwandskonto", 2 },
+                  { "revenue", 3 }, { "income", 3 }, { "ertrag", 3 }, { "erloes", 3 }, { "erloeskonto", 3 },
+                  { "fixedasset", 4 }, { "anlage", 4 }, { "anlagekonto", 4 }, { "anlagenkonto", 4 },
+                  { "tax", 5 }, { "steuer", 5 }, { "steuerkonto", 5 },
+                  { "other", 6 }, { "sonstige", 6 }, { "sonstiges", 6 } };
+                var treatAlias = new Dictionary<string, int> {
+                  { "domestic", 0 }, { "inland", 0 }, { "inlaendisch", 0 },
+                  { "eureversecharge", 1 }, { "reversechargeeu", 1 }, { "rceu", 1 },
+                  { "thirdcountryreversecharge", 2 }, { "reversechargedrittland", 2 }, { "rcdrittland", 2 },
+                  { "foreignvat", 3 }, { "auslaendischeust", 3 }, { "auslandsust", 3 },
+                  { "novat", 4 }, { "keineust", 4 }, { "steuerfrei", 4 }, { "kleinunternehmer", 4 },
+                  { "euacquisitiongoods", 5 }, { "igerwerb", 5 }, { "innergemeinschaftlichererwerb", 5 } };
+                var dirAlias = new Dictionary<string, int> {
+                  { "incoming", 0 }, { "eingang", 0 }, { "input", 0 }, { "vorsteuer", 0 },
+                  { "outgoing", 1 }, { "ausgang", 1 }, { "output", 1 }, { "umsatzsteuer", 1 } };
+                var scopeAlias = new Dictionary<string, int> {
+                  { "practice", 0 }, { "kanzlei", 0 }, { "client", 1 }, { "mandant", 1 }, { "klient", 1 } };
+                var fieldAlias = new Dictionary<string, int> {
+                  { "vatid", 0 }, { "uid", 0 }, { "uidnummer", 0 }, { "ustid", 0 }, { "iban", 1 },
+                  { "name", 2 }, { "lieferant", 2 }, { "kreditor", 2 }, { "creditor", 2 },
+                  { "default", 3 }, { "standard", 3 }, { "alle", 3 } };
+
+                var errors = new List<object>(); int invalid = 0;
+                var k = (kind ?? "").Trim().ToLowerInvariant();
+                Func<string, string, string> Fail = (code, message) => JsonSerializer.Serialize(new {
+                  ok = false, error = code, message = message, kind = k,
+                  summary = new { rows = 0, valid = 0, invalid = 0, inserts = 0, updates = 0, writeCount = 0, unchanged = 0, idCollisions = 0 },
+                  errors = errors, planned = new { inserts = new string[0], updates = new string[0] }, writes = new object[0] });
+                if (k != "accounts" && k != "taxcodes" && k != "rules") return Fail("UNKNOWN_KIND", "kind must be accounts, taxcodes or rules.");
+                if (!string.IsNullOrWhiteSpace(parseError)) return Fail(parseError, "The file could not be read: " + parseError
+                  + (parseErrorLine > 0 ? " (line " + parseErrorLine.ToString(inv) + ")" : "") + ".");
+                var sc0 = (defaultScope ?? "").Trim().ToUpperInvariant();
+                if (sc0 != "" && sc0 != "PRACTICE" && sc0 != "CLIENT") return Fail("INVALID_SCOPE", "scope must be PRACTICE or CLIENT.");
+                int defScope = sc0 == "CLIENT" ? 1 : 0;
+
+                // Rows from the parse step: { line, cells[] }; the first is the header.
+                var table = Rows(rows).Select(r => new {
+                  line = Prop(r, "line").ValueKind == JsonValueKind.Number ? Prop(r, "line").GetInt32() : 0,
+                  cells = Prop(r, "cells").ValueKind == JsonValueKind.Array ? Prop(r, "cells").EnumerateArray().Select(c => (Str(c) ?? "").Trim()).ToList() : new List<string>()
+                }).ToList();
+                if (table.Count == 0) return Fail("EMPTY_FILE", "The file is empty.");
+                if (table.Count == 1) return Fail("NO_DATA_ROWS", "The file has a header but no data rows.");
+                var header = table[0].cells.Select(Tok).ToList();
+                Func<string[], int> Col = al => { for (int i = 0; i < header.Count; i++) if (al.Contains(header[i])) return i; return -1; };
+                var cols = new Dictionary<string, int>();
+                if (k == "accounts") {
+                  cols["number"] = Col(new[] { "number", "accountnumber", "account", "konto", "kontonr", "kontonummer" });
+                  cols["name"] = Col(new[] { "name", "bezeichnung", "kontobezeichnung", "text", "description" });
+                  cols["kind"] = Col(new[] { "kind", "type", "accountkind", "kontoart", "art", "typ" });
+                  cols["taxCode"] = Col(new[] { "taxcode", "defaulttaxcode", "steuercode", "steuerschluessel", "ustcode" });
+                } else if (k == "taxcodes") {
+                  cols["code"] = Col(new[] { "code", "taxcode", "steuercode", "steuerschluessel", "ustcode", "schluessel" });
+                  cols["name"] = Col(new[] { "name", "bezeichnung", "text", "description" });
+                  cols["rate"] = Col(new[] { "rate", "taxrate", "steuersatz", "satz", "prozent", "percent" });
+                  cols["treatment"] = Col(new[] { "treatment", "vattreatment", "behandlung", "steuerbehandlung", "ustbehandlung" });
+                  cols["direction"] = Col(new[] { "direction", "richtung" });
+                } else {
+                  cols["name"] = Col(new[] { "name", "rule", "regel", "bezeichnung" });
+                  cols["scope"] = Col(new[] { "scope", "ebene", "geltung" });
+                  cols["priority"] = Col(new[] { "priority", "prioritaet", "prio", "reihenfolge" });
+                  cols["matchField"] = Col(new[] { "matchfield", "field", "feld", "matchon", "suchfeld" });
+                  cols["matchValue"] = Col(new[] { "matchvalue", "value", "wert", "suchwert", "muster" });
+                  cols["account"] = Col(new[] { "account", "accountnumber", "konto", "kontonummer", "kontonr" });
+                  cols["taxCode"] = Col(new[] { "taxcode", "steuercode", "steuerschluessel", "ustcode" });
+                  cols["costCenter"] = Col(new[] { "costcenter", "kostenstelle", "kst" });
+                }
+                var need = k == "accounts" ? new[] { "number", "name" } : k == "taxcodes" ? new[] { "code", "rate", "treatment", "direction" } : new[] { "name", "matchField" };
+                var missingCols = need.Where(n => cols[n] < 0).ToList();
+                if (k == "rules" && cols["account"] < 0 && cols["taxCode"] < 0) missingCols.Add("account|taxCode");
+                if (missingCols.Count > 0) return Fail("MISSING_COLUMNS", "Missing column(s): " + string.Join(", ", missingCols) + ".");
+
+                // What exists, by natural key, and every rtId of the type (A6: a taken id is never reused).
+                var accList = Rows(accounts); var taxList = Rows(taxCodes); var ruleList = Rows(rules);
+                var knownAccounts = new HashSet<string>(accList.Select(e => A(e, "AccountNumber")).Where(s => s != ""), StringComparer.Ordinal);
+                var knownTax = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var e in taxList) { var c = A(e, "Code"); if (c != "" && !knownTax.ContainsKey(c)) knownTax[c] = EnumOf(e, "Direction", directions); }
+                var own = k == "accounts" ? accList : k == "taxcodes" ? taxList : ruleList;
+                Func<JsonElement, string> KeyOf = e => k == "accounts" ? A(e, "AccountNumber") : k == "taxcodes" ? A(e, "Code")
+                  : A(e, "Name") + "|" + (EnumOf(e, "Scope", scopes) ?? "PRACTICE");
+                var existing = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var e in own) { var key = KeyOf(e); if (key != "" && !key.StartsWith("|") && !existing.ContainsKey(key)) existing[key] = e; }
+                var taken = new HashSet<string>(own.Select(e => Str(Prop(e, "RtId"))).Where(s => s != null), StringComparer.Ordinal);
+                var typeName = k == "accounts" ? "LedgerAccount" : k == "taxcodes" ? "TaxCode" : "BookingRule";
+
+                Func<List<string>, string, string> Cell = (r, c) => cols.ContainsKey(c) && cols[c] >= 0 && cols[c] < r.Count ? r[cols[c]] : "";
+                Action<int, string> Err = (line, reason) => { invalid++; if (errors.Count < 500) errors.Add(new { line = line, reason = reason }); };
+                Func<string, double?> Pct = s => {
+                  var t = (s ?? "").Replace("%", "").Trim().Replace(',', '.'); double v;
+                  return t != "" && double.TryParse(t, NumberStyles.Float, inv, out v) && v >= 0 && v <= 100 ? (double?)v : null;
+                };
+                var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+                var valid = new List<KeyValuePair<string, Dictionary<string, object>>>();
+                foreach (var row in table.Skip(1)) {
+                  var r = row.cells; int line = row.line; string key; Dictionary<string, object> o;
+                  if (k == "accounts") {
+                    var number = Cell(r, "number"); var name = Cell(r, "name"); var kv = Tok(Cell(r, "kind")); var tc = Cell(r, "taxCode");
+                    if (number == "") { Err(line, "account number is empty"); continue; }
+                    if (name == "") { Err(line, "account " + number + ": name is empty"); continue; }
+                    int kk = 6;
+                    if (kv != "" && !kindAlias.TryGetValue(kv, out kk)) { Err(line, "account " + number + ": unknown account kind '" + Cell(r, "kind") + "'"); continue; }
+                    if (tc != "" && !knownTax.ContainsKey(tc)) { Err(line, "account " + number + ": tax code '" + tc + "' is not imported"); continue; }
+                    key = number;
+                    o = new Dictionary<string, object> { { "number", number }, { "name", name }, { "kind", kk }, { "taxCode", tc } };
+                  } else if (k == "taxcodes") {
+                    var code = Cell(r, "code"); var rate = Pct(Cell(r, "rate")); var tv = Tok(Cell(r, "treatment")); var dv = Tok(Cell(r, "direction"));
+                    if (code == "") { Err(line, "tax code is empty"); continue; }
+                    if (rate == null) { Err(line, "tax code " + code + ": rate '" + Cell(r, "rate") + "' is not a percentage from 0 to 100"); continue; }
+                    int tr, dr;
+                    if (!treatAlias.TryGetValue(tv, out tr)) { Err(line, "tax code " + code + ": VAT treatment '" + Cell(r, "treatment") + "' cannot be determined"); continue; }
+                    if (!dirAlias.TryGetValue(dv, out dr)) { Err(line, "tax code " + code + ": direction '" + Cell(r, "direction") + "' cannot be determined (INCOMING or OUTGOING)"); continue; }
+                    key = code;
+                    o = new Dictionary<string, object> { { "code", code }, { "name", Cell(r, "name") }, { "rate", rate.Value }, { "treatment", tr }, { "direction", dr } };
+                  } else {
+                    var name = Cell(r, "name"); var sv = Tok(Cell(r, "scope")); var fv = Tok(Cell(r, "matchField"));
+                    var value = Cell(r, "matchValue"); var acc = Cell(r, "account"); var tc = Cell(r, "taxCode"); var pv = Cell(r, "priority");
+                    if (name == "") { Err(line, "rule name is empty"); continue; }
+                    int scope = defScope, mf, pr = 100;
+                    if (sv != "" && !scopeAlias.TryGetValue(sv, out scope)) { Err(line, "rule " + name + ": unknown scope '" + Cell(r, "scope") + "'"); continue; }
+                    if (!fieldAlias.TryGetValue(fv, out mf)) { Err(line, "rule " + name + ": match field '" + Cell(r, "matchField") + "' cannot be determined (VATID, IBAN, NAME or DEFAULT)"); continue; }
+                    if (mf != 3 && value == "") { Err(line, "rule " + name + ": match value is empty for " + fields[mf]); continue; }
+                    if (pv != "" && (!int.TryParse(pv, NumberStyles.Integer, inv, out pr) || pr < 0)) { Err(line, "rule " + name + ": priority '" + pv + "' is not a whole number from 0"); continue; }
+                    if (acc == "" && tc == "") { Err(line, "rule " + name + ": assigns neither an account nor a tax code"); continue; }
+                    if (acc != "" && !knownAccounts.Contains(acc)) { Err(line, "rule " + name + ": account '" + acc + "' is not imported"); continue; }
+                    if (tc != "" && !knownTax.ContainsKey(tc)) { Err(line, "rule " + name + ": tax code '" + tc + "' is not imported"); continue; }
+                    key = name + "|" + scopes[scope];
+                    o = new Dictionary<string, object> { { "name", name }, { "scope", scope }, { "priority", pr }, { "matchField", mf },
+                      { "matchValue", mf == 3 ? "" : (mf == 0 || mf == 1) ? Norm(value) : value }, { "account", acc }, { "taxCode", tc }, { "costCenter", Cell(r, "costCenter") } };
+                  }
+                  int first;
+                  if (seen.TryGetValue(key, out first)) { Err(line, "duplicate of line " + first + " (" + key.Replace("|", ", ") + ")"); continue; }
+                  seen[key] = line;
+                  valid.Add(new KeyValuePair<string, Dictionary<string, object>>(key, o));
+                }
+
+                // Upsert plan: unchanged rows plan nothing (idempotent), changed ones update, new ones insert.
+                Func<JsonElement, Dictionary<string, object>, bool> Same = (ex, o) => {
+                  if (k == "accounts") return A(ex, "Name") == (string)o["name"] && EnumOf(ex, "Kind", kindsAcc) == kindsAcc[(int)o["kind"]] && A(ex, "DefaultTaxCode") == (string)o["taxCode"];
+                  if (k == "taxcodes") { double d; var rs = A(ex, "Rate").Replace(',', '.');
+                    return A(ex, "Name") == (string)o["name"] && double.TryParse(rs, NumberStyles.Float, inv, out d) && Math.Abs(d - (double)o["rate"]) < 0.00001
+                      && EnumOf(ex, "Treatment", treatments) == treatments[(int)o["treatment"]] && EnumOf(ex, "Direction", directions) == directions[(int)o["direction"]]; }
+                  return A(ex, "Priority") == ((int)o["priority"]).ToString(inv) && EnumOf(ex, "MatchField", fields) == fields[(int)o["matchField"]]
+                    && A(ex, "MatchValue") == (string)o["matchValue"] && A(ex, "AccountNumber") == (string)o["account"]
+                    && A(ex, "TaxCode") == (string)o["taxCode"] && A(ex, "CostCenter") == (string)o["costCenter"];
+                };
+                var writes = new List<object>(); var ins = new List<string>(); var upd = new List<string>(); int unchanged = 0, collisions = 0;
+                foreach (var kv in valid) {
+                  var o = kv.Value; JsonElement ex;
+                  if (existing.TryGetValue(kv.Key, out ex)) {
+                    if (Same(ex, o)) { unchanged++; continue; }
+                    o["rtId"] = Str(Prop(ex, "RtId")); o["modOp"] = 1; upd.Add(kv.Key.Replace("|", ", "));
+                  } else {
+                    var seed = typeName + "|" + kv.Key; var id = Id(seed); int n = 1;
+                    while (taken.Contains(id)) { n++; id = Id(seed + "|" + n); }
+                    if (n > 1) collisions++;
+                    taken.Add(id); o["rtId"] = id; o["modOp"] = 0; ins.Add(kv.Key.Replace("|", ", "));
+                  }
+                  writes.Add(o);
+                }
+                return JsonSerializer.Serialize(new {
+                  ok = true, error = (string)null, message = (string)null, kind = k,
+                  summary = new { rows = table.Count - 1, valid = valid.Count, invalid = invalid, inserts = ins.Count, updates = upd.Count, writeCount = writes.Count, unchanged = unchanged, idCollisions = collisions },
+                  errors = errors, planned = new { inserts = ins.Take(2000), updates = upd.Take(2000) }, writes = writes });
+            - type: WriteJson@1
+              description: Parse the plan
+              targetPath: $.plan
+              jsonStringPath: $.planJson
+            - type: Project@1
+              description: Release the request, the table and the loads before the writes
+              clear: true
+              fields:
+                - path: $.dryRun
+                  inclusion: true
+                - path: $.plan
+                  inclusion: true
+
+            # --- 4. Write (never on a dry run, only the requested kind, only valid rows) ----------------
+            - type: If@1
+              description: Not a dry run - write the plan
+              path: $.dryRun
+              operator: NotEquals
+              value: true
+              valueType: Boolean
+              transformations:
+                - type: If@1
+                  description: Ledger accounts to write
+                  path: $.plan.kind
+                  operator: Equals
+                  value: accounts
+                  valueType: String
+                  transformations:
+                    - type: If@1
+                      description: Anything to write
+                      path: $.plan.summary.writeCount
+                      operator: GreaterThan
+                      value: 0
+                      valueType: Int64
+                      transformations:
+                        - type: ForEach@1
+                          description: One ledger account per planned row
+                          path: $.plan.writes
+                          iterationPath: $.plan.writes
+                          targetPath: $.impUpd
+                          mergePath: $.u
+                          maxDegreeOfParallelism: 1
+                          transformations:
+                            - type: CreateUpdateInfo@1
+                              description: Insert (0) a new account or update (1) the stored one
+                              targetPath: $.u
+                              updateKindPath: $.key.modOp
+                              ckTypeId: Meshmakers.Accounting/LedgerAccount
+                              rtIdPath: $.key.rtId
+                              attributeUpdates:
+                                - attributeName: AccountNumber
+                                  attributeValueType: String
+                                  valuePath: $.key.number
+                                - attributeName: Name
+                                  attributeValueType: String
+                                  valuePath: $.key.name
+                                - attributeName: Kind
+                                  attributeValueType: Enum
+                                  valuePath: $.key.kind
+                                - attributeName: DefaultTaxCode
+                                  attributeValueType: String
+                                  valuePath: $.key.taxCode
+                        - type: ApplyChanges@2
+                          description: Persist the ledger accounts
+                          entityUpdatesPath: $.impUpd
+                - type: If@1
+                  description: Tax codes to write
+                  path: $.plan.kind
+                  operator: Equals
+                  value: taxcodes
+                  valueType: String
+                  transformations:
+                    - type: If@1
+                      description: Anything to write
+                      path: $.plan.summary.writeCount
+                      operator: GreaterThan
+                      value: 0
+                      valueType: Int64
+                      transformations:
+                        - type: ForEach@1
+                          description: One tax code per planned row
+                          path: $.plan.writes
+                          iterationPath: $.plan.writes
+                          targetPath: $.impUpd
+                          mergePath: $.u
+                          maxDegreeOfParallelism: 1
+                          transformations:
+                            - type: CreateUpdateInfo@1
+                              description: Insert (0) a new tax code or update (1) the stored one
+                              targetPath: $.u
+                              updateKindPath: $.key.modOp
+                              ckTypeId: Meshmakers.Accounting/TaxCode
+                              rtIdPath: $.key.rtId
+                              attributeUpdates:
+                                - attributeName: Code
+                                  attributeValueType: String
+                                  valuePath: $.key.code
+                                - attributeName: Name
+                                  attributeValueType: String
+                                  valuePath: $.key.name
+                                - attributeName: Rate
+                                  attributeValueType: Double
+                                  valuePath: $.key.rate
+                                - attributeName: Treatment
+                                  attributeValueType: Enum
+                                  valuePath: $.key.treatment
+                                - attributeName: Direction
+                                  attributeValueType: Enum
+                                  valuePath: $.key.direction
+                        - type: ApplyChanges@2
+                          description: Persist the tax codes
+                          entityUpdatesPath: $.impUpd
+                - type: If@1
+                  description: Booking rules to write
+                  path: $.plan.kind
+                  operator: Equals
+                  value: rules
+                  valueType: String
+                  transformations:
+                    - type: If@1
+                      description: Anything to write
+                      path: $.plan.summary.writeCount
+                      operator: GreaterThan
+                      value: 0
+                      valueType: Int64
+                      transformations:
+                        - type: ForEach@1
+                          description: One booking rule per planned row
+                          path: $.plan.writes
+                          iterationPath: $.plan.writes
+                          targetPath: $.impUpd
+                          mergePath: $.u
+                          maxDegreeOfParallelism: 1
+                          transformations:
+                            - type: CreateUpdateInfo@1
+                              description: Insert (0) a new rule or update (1) the stored one
+                              targetPath: $.u
+                              updateKindPath: $.key.modOp
+                              ckTypeId: Meshmakers.Accounting/BookingRule
+                              rtIdPath: $.key.rtId
+                              attributeUpdates:
+                                - attributeName: Name
+                                  attributeValueType: String
+                                  valuePath: $.key.name
+                                - attributeName: Scope
+                                  attributeValueType: Enum
+                                  valuePath: $.key.scope
+                                - attributeName: Priority
+                                  attributeValueType: Int
+                                  valuePath: $.key.priority
+                                - attributeName: MatchField
+                                  attributeValueType: Enum
+                                  valuePath: $.key.matchField
+                                - attributeName: MatchValue
+                                  attributeValueType: String
+                                  valuePath: $.key.matchValue
+                                - attributeName: AccountNumber
+                                  attributeValueType: String
+                                  valuePath: $.key.account
+                                - attributeName: TaxCode
+                                  attributeValueType: String
+                                  valuePath: $.key.taxCode
+                                - attributeName: CostCenter
+                                  attributeValueType: String
+                                  valuePath: $.key.costCenter
+                        - type: ApplyChanges@2
+                          description: Persist the booking rules
+                          entityUpdatesPath: $.impUpd
+
+            # --- 5. Result: the HTTP response is the whole data context - reduce it -------------------
+            - type: Project@1
+              description: Keep the mode and the plan without the write list
+              clear: true
+              fields:
+                - path: $.dryRun
+                  inclusion: true
+                - path: $.plan.ok
+                  inclusion: true
+                - path: $.plan.error
+                  inclusion: true
+                - path: $.plan.message
+                  inclusion: true
+                - path: $.plan.kind
+                  inclusion: true
+                - path: $.plan.summary
+                  inclusion: true
+                - path: $.plan.errors
+                  inclusion: true
+                - path: $.plan.planned
+                  inclusion: true
+            - type: SetPipelineExecutionResult@1
+              description: Persist the result as OutputData
+              path: $
