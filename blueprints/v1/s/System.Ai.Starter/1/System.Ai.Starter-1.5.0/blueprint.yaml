@@ -1,0 +1,68 @@
+$schema: https://schemas.meshmakers.cloud/blueprint-meta.schema.json
+blueprintId: System.Ai.Starter-1.5.0
+description: |
+  What a new tenant needs to build apps with an AI assistant, in one install (AB#9570, Feature
+  AB#8452). It brings, through its dependency on System.Ai.Builder, the OctoMesh builder
+  knowledge (the knowledge pages an MCP client finds with knowledge_search / knowledge_get) and,
+  since 1.1.0 (AB#9573), the builder agent: the Agent "Builder" (autonomy ProposeOnly), its Mandate
+  (write mode Propose) and its service-account client agent-builder, seeded by System.Ai.Builder
+  1.2.0. The tenant's first user finds both without a further install or role assignment.
+  Since 1.2.0 (AB#8452) the floor is System.Ai.Builder 1.2.1 (guided-session fixes of the builder
+  pages, AB#8493), and a tenant created with this blueprint (REST/octo-cli blueprintId, MCP
+  create_tenant starter=true) gets Communication and AI enabled and its default deployment site
+  and Mesh Adapter deployed by the platform (communication controller, AB#9578 and AB#8452).
+
+  Since 1.3.0 (AB#10273) it seeds the tenant's generic data app: the Application "Data App"
+  (chart octo-mesh-demo-app at a fixed version from meshmakers-apps, linked explicitly, no image
+  values, no cluster secrets; not deployed at install) and its OIDC client octo-data-app
+  (authorization code with PKCE, no secret, URIs of data-<tenant>.<domain>). The System Builder
+  (System.Ai.Builder 1.4.0) may deploy exactly this Application after a person confirms the
+  proposal; the MCP mandate guard refuses any other workload and a changed Application. The floor
+  of System.Ai.Builder is 1.4.0. Everything else comes from its dependencies, which the engine
+  installs first (System.Ai.Builder is then listed with IsDependency=true).
+
+  Since 1.4.0 (AB#10273) the data app links the Starter's own Helm repository data-app-charts (the release channel
+  https://meshmakers.github.io/apps, no Purpose) instead of meshmakers-apps, which is the dev channel on main-latest
+  tenants, so the pinned chart version deploys on every tenant; the client registers its redirect and post-logout
+  URIs with and without a trailing slash (the chart's redirect URI has none). The floor of System.Ai.Builder is 1.4.2,
+  whose grant pins the new repository and its URL.
+
+  Since 1.5.0 (AB#10273 dev channel) the data app follows the channel of the tenant like everything else: it links
+  meshmakers-apps (670...005) again, the dev channel helm-chart-build on main-latest tenants such as test-2 and the
+  release channel apps on release tenants, and seeds no ChartVersion (the newest chart). The own release repository
+  data-app-charts is gone. On a release tenant the builder's deploy is refused until a person pins a version. The
+  floor of System.Ai.Builder is 1.4.4, whose grant checks the channel. The grant is tenant-owned: an updated 1.4.0
+  tenant keeps its old grant and refuses the deploy until a tenant administrator replaces it.
+
+  Prerequisites: none when the tenant is created with this blueprint (see above). Installed into an
+  existing tenant, the platform enables Communication and AI as well, but deploys the site and
+  adapter only when it had to enable Communication for this install. The MCP tool create_tenant with starter=true runs the whole sequence
+  for a new tenant: create, install this blueprint first, wait for the platform enable (or enable itself as a fallback
+  and deploy the default site and adapter), and checks
+  the ready state (builder agent enabled, knowledge page app-index present).
+
+  Not service-managed: the AI service applies only System.Ai.Default; a tenant gets this blueprint
+  only with InstallBlueprint (or create_tenant starter=true), and UninstallBlueprint removes it.
+
+# A range, never an exact pin: a newer 1.x of the builder must satisfy the starter without a new
+# starter version. Floor 1.2.1: the builder agent seed (AB#9004, since 1.2.0) plus the guided-session
+# fixes of the builder pages (AB#8493).
+# Floor 1.4.0 since Starter 1.3.0 (AB#10273): the builder's deploy_workload grant pins this blueprint's Application.
+# Floor 1.4.2 since Starter 1.4.0: the grant pins the Starter's own repository data-app-charts and its URL.
+# Floor 1.4.4 since Starter 1.5.0: the grant pins 670...005 and checks the chart channel (a 1.4.2/1.4.3 grant refuses
+# the 1.5.0 data app, fail closed).
+blueprintDependencies:
+  - System.Ai.Builder-[1.4.4,2.0)
+
+# Same floor as System.Ai.Builder 1.2.1 (System.Ai 4.13); System.Ai is service-managed and arrives
+# with the AI enable. The dependency on System.Ai is also what makes the platform enable
+# Communication and AI and deploy the default site and adapter of a new tenant (AB#9578, AB#8452).
+# Since 1.3.0 also System.Communication (Application, AB#10273) and System.Identity (the app's client).
+ckModelDependencies:
+  - System.Ai-[4.13,5.0)
+  - System.Communication-[4.5,5.0)
+  - System.Identity-[3.0,4.0)
+
+# AB#10273: the data app (Application + OIDC client).
+seedDataPaths:
+  - seed-data/data-app.yaml
