@@ -1,0 +1,204 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# System.Ai 4.18: the start board "Agent operations" - the work item list on top, the running agent sessions per Feature
+# and machine (session registry, System.Ai 4.17), the time of the last backlog sync and how to start one. The boards of
+# this blueprint are pinned, so they are the tabs of Studio's Home in this order: Agent operations, Backlog, Agent time,
+# Agent quality, Open decisions. This file seeds only the board and its queries; nothing here triggers anything.
+dependencies:
+  - System.Ai-[4.18,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  # The running agent sessions, the most recently seen first.
+  - rtId: 6a27aa510000000000000081
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-sessions'
+    - id: System/Description
+      value: 'Every agent session of the session registry, the most recently seen first; the start board shows the ones not stopped.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentSession'
+    - id: System/Query.Columns
+      value:
+      - featureRef
+      - workstationId
+      - agentType
+      - state
+      - laneId
+      - lastSeenAt
+      - startedAt
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'lastSeenAt'
+        - id: System/SortOrder
+          value: 2
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  # The mirrored items, the most recently synced first: the first row carries the time of the last sync.
+  - rtId: 6a27aa510000000000000082
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'backlog-last-sync'
+    - id: System/Description
+      value: 'Mirrored backlog items, the most recently synced first; the start board shows the first row as the time of the last sync.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/BacklogItem'
+    - id: System/Query.Columns
+      value:
+      - syncedAt
+      - trackerRef
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'syncedAt'
+        - id: System/SortOrder
+          value: 2
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  - rtId: 6a27aa510000000000000083
+    ckTypeId: System.UI/Dashboard
+    rtWellKnownName: agent-operations
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'Agent operations'
+    - id: System/Description
+      value: |-
+        Start board of agent operations: the work in progress with its owner and workstation, the agent sessions running for it, and the state of the backlog sync.
+        ---MESHBOARD_VARIABLES---
+        {"timeZoneMode":"utc","navigation":{"pinned":true,"order":0}}
+    - id: System.UI/Dashboard.Columns
+      value: 6
+    - id: System.UI/Dashboard.RowHeight
+      value: 200
+    - id: System.UI/Dashboard.Gap
+      value: 16
+
+  - rtId: 6a27aa510000000000000084
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000083
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Boards and sync'
+    - id: System.UI/DashboardWidget.Type
+      value: 'markdown'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 4
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'static'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: ''
+    - id: System.UI/DashboardWidget.Config
+      value: '{"content":"**Boards** (tabs on Home): *Backlog* (Epics and Features, WIP per workstation) · *Agent time* (where the agent system loses time) · *Agent quality* (KPIs per plugin version) · *Open decisions*.\n\n**Sync now:** the backlog mirror is written hourly by the backlog-sync pipeline of your tracker. To sync at once, open that pipeline in the tracker and run it on main without parameters; nothing is triggered from this tenant. *Last sync* shows when it last wrote.","padding":"12px"}'
+
+  - rtId: 6a27aa510000000000000085
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000083
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Last sync'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 5
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 2
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000082'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"syncedAt","title":"Last sync (UTC)"}],"filters":[],"pageSize":1,"sortable":false,"description":"When the backlog sync last wrote the mirror. Older than two hours: the hourly sync is not running.","queryName":"backlog-last-sync","queryRtId":"6a27aa510000000000000082","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000086
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000083
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Work in progress'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000070'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"trackerRef","title":"Feature"},{"field":"title","title":"Title"},{"field":"parentRef","title":"Epic"},{"field":"assignedTo","title":"Owner"},{"field":"wipTag","title":"Workstation"},{"field":"softwarePart","title":"Part"}],"filters":[{"attributePath":"level","operator":"EQUALS","comparisonValue":"FEATURE"},{"attributePath":"state","operator":"EQUALS","comparisonValue":"ACTIVE"},{"attributePath":"isOpen","operator":"EQUALS","comparisonValue":"true"}],"pageSize":20,"sortable":true,"description":"Active Features with their Epic, owner and workstation. All Epics and Features are on the tab Backlog.","queryName":"backlog-items","queryRtId":"6a27aa510000000000000070","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000087
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000083
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Running sessions'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000081'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"featureRef","title":"Feature"},{"field":"workstationId","title":"Workstation"},{"field":"agentType","title":"Agent"},{"field":"state","title":"State"},{"field":"laneId","title":"Lane"},{"field":"lastSeenAt","title":"Last seen (UTC)"}],"filters":[{"attributePath":"state","operator":"NOT_EQUALS","comparisonValue":"STOPPED"},{"attributePath":"lastSeenAt","operator":"GREATER_EQUAL_THAN","comparisonValue":"@now(-120)"}],"pageSize":30,"sortable":true,"description":"Agent sessions not stopped and seen in the last two hours, per Feature and machine.","queryName":"agent-sessions","queryRtId":"6a27aa510000000000000081","queryFamily":"runtime"}'
