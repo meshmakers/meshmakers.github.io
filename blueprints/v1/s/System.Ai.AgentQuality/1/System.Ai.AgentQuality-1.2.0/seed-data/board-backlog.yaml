@@ -1,0 +1,529 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# System.Ai 4.18: the backlog mirror and where the agent system loses time on two MeshBoards. The backlog mirror (REST
+# channel System.Ai/BacklogMirror of the AI service) and the agent-quality collector write the data; this file seeds
+# only the boards and their queries.
+#   - "Backlog" (view 1): the Epics by significance and their Features, who works on what, WIP per workstation. No hours
+#     or KPIs.
+#   - "Agent time" (view 2): planned against actual lane and gate hours per Feature and Epic, time by agent role, step
+#     and plugin version, the top five time sinks. Never grouped or filtered by person or workstation.
+dependencies:
+  - System.Ai-[4.18,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  # ---------------------------------------------------------------------------------------------------------------
+  # Queries
+  # ---------------------------------------------------------------------------------------------------------------
+
+  # Every mirrored Epic and Feature, highest significance first, then by parent and tracker reference.
+  - rtId: 6a27aa510000000000000070
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'backlog-items'
+    - id: System/Description
+      value: 'Every mirrored Epic and Feature of the tracker, highest significance first; the widgets filter by level, state and the open flag.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/BacklogItem'
+    - id: System/Query.Columns
+      value:
+      - trackerRef
+      - level
+      - title
+      - state
+      - softwarePart
+      - parentRef
+      - assignedTo
+      - wipTag
+      - significance
+      - wsjf
+      - targetDate
+      - plannedLaneHours
+      - plannedGateHours
+      - isOpen
+      - syncedAt
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'significance'
+        - id: System/SortOrder
+          value: 2
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'parentRef'
+        - id: System/SortOrder
+          value: 1
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'trackerRef'
+        - id: System/SortOrder
+          value: 1
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  # The time sinks and step hours, newest month first, largest value first (the board shows the first five sinks).
+  - rtId: 6a27aa510000000000000071
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-time-ranked'
+    - id: System/Description
+      value: 'AgentQualityMetric rows newest month first and largest value first; the Agent time board shows the time sinks and the hours by step from it.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentQualityMetric'
+    - id: System/Query.Columns
+      value:
+      - periodStart
+      - value
+      - releaseVersion
+      - metricKey
+      - dimension
+      - agentType
+      - count
+      - n
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'periodStart'
+        - id: System/SortOrder
+          value: 2
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'value'
+        - id: System/SortOrder
+          value: 2
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Board "Backlog" (view 1)
+  # ---------------------------------------------------------------------------------------------------------------
+  - rtId: 6a27aa510000000000000072
+    ckTypeId: System.UI/Dashboard
+    rtWellKnownName: backlog
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'Backlog'
+    - id: System/Description
+      value: |-
+        The Epics and Features of the tracker (a read-only mirror, synced hourly): who works on what, and the WIP per workstation. The tracker stays the system of record.
+        ---MESHBOARD_VARIABLES---
+        {"timeZoneMode":"utc","navigation":{"pinned":true,"order":1}}
+    - id: System.UI/Dashboard.Columns
+      value: 6
+    - id: System.UI/Dashboard.RowHeight
+      value: 200
+    - id: System.UI/Dashboard.Gap
+      value: 16
+
+  - rtId: 6a27aa510000000000000073
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000072
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'How to read'
+    - id: System.UI/DashboardWidget.Type
+      value: 'markdown'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'static'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: ''
+    - id: System.UI/DashboardWidget.Config
+      value: '{"content":"**The Epics by significance and their Features** (*Epic* = the parent of a Feature). Open an item in the tracker by its reference (`AB#<id>`). Names show only who owns the work; hours and KPIs are on the board *Agent time*, never per person.\n\n**WIP per workstation**: Active Features (and Resolved ones still tagged `wip:`) against the limit of the workstation; *Over limit* = 1 when the count is above it.","padding":"12px"}'
+
+  - rtId: 6a27aa510000000000000074
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000072
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Epics by significance'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 4
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000070'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"trackerRef","title":"Epic"},{"field":"title","title":"Title"},{"field":"state","title":"State"},{"field":"softwarePart","title":"Part"},{"field":"significance","title":"Significance","dataType":"numeric"},{"field":"wsjf","title":"WSJF","dataType":"numeric","format":"1.0-1"},{"field":"targetDate","title":"Target","dataType":"date"},{"field":"assignedTo","title":"Owner"}],"filters":[{"attributePath":"level","operator":"EQUALS","comparisonValue":"EPIC"},{"attributePath":"isOpen","operator":"EQUALS","comparisonValue":"true"}],"pageSize":20,"sortable":true,"description":"Open Epics, highest significance first.","queryName":"backlog-items","queryRtId":"6a27aa510000000000000070","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000075
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000072
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Who works on what'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 4
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000070'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"trackerRef","title":"Feature"},{"field":"title","title":"Title"},{"field":"parentRef","title":"Epic"},{"field":"assignedTo","title":"Owner"},{"field":"wipTag","title":"Workstation"},{"field":"softwarePart","title":"Part"}],"filters":[{"attributePath":"level","operator":"EQUALS","comparisonValue":"FEATURE"},{"attributePath":"state","operator":"EQUALS","comparisonValue":"ACTIVE"},{"attributePath":"isOpen","operator":"EQUALS","comparisonValue":"true"}],"pageSize":20,"sortable":true,"description":"Active Features with their Epic, owner and workstation.","queryName":"backlog-items","queryRtId":"6a27aa510000000000000070","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000076
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000072
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'WIP per workstation'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 5
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 2
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000071'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"dimension","title":"Workstation"},{"field":"count","title":"Active Features","dataType":"numeric"},{"field":"n","title":"Limit","dataType":"numeric"},{"field":"periodStart","title":"Month","dataType":"date"}],"filters":[{"attributePath":"metricKey","operator":"EQUALS","comparisonValue":"wip.features"},{"attributePath":"periodStart","operator":"GREATER_EQUAL_THAN","comparisonValue":"@now(-44640)"}],"pageSize":20,"sortable":true,"description":"Active Features (and Resolved ones still tagged wip:) against the limit, per calendar month; at a month change the previous month shows for a day.","queryName":"agent-time-ranked","queryRtId":"6a27aa510000000000000071","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000077
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000072
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Open Features'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 6
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 3
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000070'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"parentRef","title":"Epic"},{"field":"trackerRef","title":"Feature"},{"field":"title","title":"Title"},{"field":"state","title":"State"},{"field":"softwarePart","title":"Part"},{"field":"assignedTo","title":"Owner"},{"field":"targetDate","title":"Target","dataType":"date"},{"field":"syncedAt","title":"Synced","dataType":"date"}],"filters":[{"attributePath":"level","operator":"EQUALS","comparisonValue":"FEATURE"},{"attributePath":"isOpen","operator":"EQUALS","comparisonValue":"true"}],"pageSize":50,"sortable":true,"description":"Every open Feature with its Epic; sort by Epic, part, state or owner (the table widget has no row filter yet).","queryName":"backlog-items","queryRtId":"6a27aa510000000000000070","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa51000000000000007f
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000072
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Over the WIP limit'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 5
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 2
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000071'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"dimension","title":"Workstation"},{"field":"metricKey","title":"State","valueLabels":{"wip.features.worse":{"label":"Over limit","color":"var(--kendo-color-error)"}}},{"field":"n","title":"Limit","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"EQUALS","comparisonValue":"wip.features.worse"},{"attributePath":"count","operator":"EQUALS","comparisonValue":"1"},{"attributePath":"periodStart","operator":"GREATER_EQUAL_THAN","comparisonValue":"@now(-44640)"}],"pageSize":10,"sortable":true,"description":"Workstations whose Active Features exceed their limit (backlog-conventions, with exceptions). Empty = every workstation within its limit.","queryName":"agent-time-ranked","queryRtId":"6a27aa510000000000000071","queryFamily":"runtime"}'
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Board "Agent time" (view 2)
+  # ---------------------------------------------------------------------------------------------------------------
+  - rtId: 6a27aa510000000000000078
+    ckTypeId: System.UI/Dashboard
+    rtWellKnownName: agent-time
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'Agent time'
+    - id: System/Description
+      value: |-
+        Where the agent system loses time: planned against actual lane and gate hours per Feature and Epic, the hours by agent role, step and plugin version, and the top five time sinks. Never per person or workstation.
+        ---MESHBOARD_VARIABLES---
+        {"timeZoneMode":"utc","navigation":{"pinned":true,"order":2}}
+    - id: System.UI/Dashboard.Columns
+      value: 6
+    - id: System.UI/Dashboard.RowHeight
+      value: 200
+    - id: System.UI/Dashboard.Gap
+      value: 16
+
+  - rtId: 6a27aa510000000000000079
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000078
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'How to read'
+    - id: System.UI/DashboardWidget.Type
+      value: 'markdown'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'static'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: ''
+    - id: System.UI/DashboardWidget.Config
+      value: '{"content":"**Steps**: implement, local-verify, review (Kassandra), external-review (review app, CodeRabbit), merge-queue, wait-ci, human-go (waiting for a person), other. Hours per calendar month; *Release* is the plugin version the hours count for (`0.0.0` = all releases). Planned hours (tracker fields LaneHours and GateHours) are in the table *Planned lane and gate hours* next to the actual ones.\n\nThe KPI trends per plugin version (review rounds and blocking findings, refusals by reason, gate hours per merged PR, cycle time) are on the board *Agent quality*.","padding":"12px"}'
+
+  - rtId: 6a27aa51000000000000007a
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000078
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Top time sinks'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 2
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000071'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"dimension","title":"Sink"},{"field":"value","title":"Hours","dataType":"numeric","format":"1.0-1"},{"field":"periodStart","title":"Month","dataType":"date"}],"filters":[{"attributePath":"metricKey","operator":"EQUALS","comparisonValue":"sinks.hours"},{"attributePath":"periodStart","operator":"GREATER_EQUAL_THAN","comparisonValue":"@now(-44640)"}],"pageSize":5,"sortable":false,"description":"The five largest time sinks of the current month (implement is no sink; parked sessions are left out).","queryName":"agent-time-ranked","queryRtId":"6a27aa510000000000000071","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa51000000000000007b
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000078
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Hours by agent role and step'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 3
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 4
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000071'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"periodStart","title":"Month","dataType":"date"},{"field":"releaseVersion","title":"Release"},{"field":"agentType","title":"Agent role"},{"field":"dimension","title":"Role / step"},{"field":"value","title":"Hours","dataType":"numeric","format":"1.0-2"}],"filters":[{"attributePath":"metricKey","operator":"EQUALS","comparisonValue":"steps.hours"},{"attributePath":"dimension","operator":"MATCH_REG_EX","comparisonValue":"^agent:"}],"pageSize":20,"sortable":true,"description":"Per month and plugin version; sort by Release for the trend across plugin versions.","queryName":"agent-time-ranked","queryRtId":"6a27aa510000000000000071","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa51000000000000007c
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000078
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Actual lane and gate hours per Feature and Epic'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000071'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"periodStart","title":"Month","dataType":"date"},{"field":"dimension","title":"Feature / Epic"},{"field":"metricKey","title":"Hours"},{"field":"value","title":"Actual","dataType":"numeric","format":"1.0-1"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^feature\\.(laneH|gateH)$"}],"pageSize":20,"sortable":true,"description":"Actual hours as agent_metrics.py counts them (lane: first activity to the first ready PR; gate: ready to merge).","queryName":"agent-time-ranked","queryRtId":"6a27aa510000000000000071","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa51000000000000007d
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000078
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Planned lane and gate hours'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000070'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"trackerRef","title":"Item"},{"field":"level","title":"Level"},{"field":"state","title":"State"},{"field":"plannedLaneHours","title":"Lane (planned)","dataType":"numeric","format":"1.0-1"},{"field":"plannedGateHours","title":"Gate (planned)","dataType":"numeric","format":"1.0-1"}],"filters":[{"attributePath":"isOpen","operator":"EQUALS","comparisonValue":"true"}],"pageSize":20,"sortable":true,"description":"Planned values from the tracker (set at activation), next to the actual hours on the left.","queryName":"backlog-items","queryRtId":"6a27aa510000000000000070","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa51000000000000007e
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000078
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Hours per Feature and step'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 6
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000071'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"periodStart","title":"Month","dataType":"date"},{"field":"releaseVersion","title":"Release"},{"field":"dimension","title":"Feature / step"},{"field":"value","title":"Hours","dataType":"numeric","format":"1.0-2"}],"filters":[{"attributePath":"metricKey","operator":"EQUALS","comparisonValue":"steps.hours"},{"attributePath":"dimension","operator":"MATCH_REG_EX","comparisonValue":"^feature:"}],"pageSize":20,"sortable":true,"description":"Where the hours of a Feature went, per month and plugin version.","queryName":"agent-time-ranked","queryRtId":"6a27aa510000000000000071","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa510000000000000080
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000078
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'PR size and Feature age'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 8
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000071'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"periodStart","title":"Month","dataType":"date"},{"field":"releaseVersion","title":"Release"},{"field":"metricKey","title":"KPI"},{"field":"value","title":"Value","dataType":"numeric","format":"1.0-1"},{"field":"n","title":"N","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"MATCH_REG_EX","comparisonValue":"^(prs|backlogAge)\\.[A-Za-z]+$"}],"pageSize":20,"sortable":true,"description":"Median PR size (changed lines) per plugin version, and the median days the Features have been Active and Resolved (0.0.0 = all releases).","queryName":"agent-time-ranked","queryRtId":"6a27aa510000000000000071","queryFamily":"runtime"}'
