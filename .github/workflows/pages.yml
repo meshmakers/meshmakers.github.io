@@ -92,8 +92,16 @@ jobs:
               echo "Failed to obtain OIDC token"; return 2   # non-retryable
             fi
 
-            artifact_id="$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
-              --jq '.artifacts[] | select(.name=="github-pages") | .id' | head -n1)"
+            # The artifacts list lags the upload by a few seconds (AB#10511: the
+            # lookup ran <1s after the upload step and found nothing, four runs
+            # failed that way). Poll up to ~2 min before giving up.
+            artifact_id=""
+            for i in $(seq 1 24); do
+              artifact_id="$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
+                --jq '.artifacts[] | select(.name=="github-pages") | .id' | head -n1)"
+              [ -n "$artifact_id" ] && break
+              echo "github-pages artifact not listed yet (poll $i/24)"; sleep 5
+            done
             if [ -z "$artifact_id" ]; then
               echo "github-pages artifact not found"; return 2   # non-retryable
             fi
