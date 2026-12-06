@@ -1,0 +1,97 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# 1.3.0: the agent hosts on the start board "Agent operations" (System.Ai 4.20): which enrolled machines report
+# (heartbeat in the last 60 minutes) and which are overdue (enrolled, last heartbeat older than 60 minutes). @now is
+# evaluated by the server, so the board needs no time filter. The query never selects the code hash.
+dependencies:
+  - System.Ai-[4.20,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  - rtId: 6a27aa5100000000000000a1
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-hosts'
+    - id: System/Description
+      value: 'Every agent host with owner, kind, enrolment state, last heartbeat, plugin version and free disk share; the newest heartbeat first.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentHost'
+    - id: System/Query.Columns
+      value:
+      - workstationId
+      - ownerUserName
+      - hostKind
+      - enrolmentState
+      - lastHeartbeatAt
+      - pluginVersion
+      - freeDiskShare
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'lastHeartbeatAt'
+        - id: System/SortOrder
+          value: 2
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  - rtId: 6a27aa5100000000000000a2
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000083
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Hosts online'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 6
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa5100000000000000a1'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"workstationId","title":"Workstation"},{"field":"ownerUserName","title":"Owner"},{"field":"lastHeartbeatAt","title":"Last heartbeat (UTC)","dataType":"date"},{"field":"pluginVersion","title":"Plugin"},{"field":"freeDiskShare","title":"Free disk","dataType":"numeric","format":"p0"}],"filters":[{"attributePath":"enrolmentState","operator":"EQUALS","comparisonValue":"ENROLLED"},{"attributePath":"lastHeartbeatAt","operator":"GREATER_EQUAL_THAN","comparisonValue":"@now(-60)"}],"pageSize":20,"sortable":true,"description":"Enrolled machines with a heartbeat in the last 60 minutes (the heartbeat runs every 5 minutes).","queryName":"agent-hosts","queryRtId":"6a27aa5100000000000000a1","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa5100000000000000a3
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000083
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Hosts overdue'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 6
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa5100000000000000a1'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"workstationId","title":"Workstation","valueLabels":{}},{"field":"ownerUserName","title":"Owner"},{"field":"lastHeartbeatAt","title":"Last heartbeat (UTC)","dataType":"date"},{"field":"pluginVersion","title":"Plugin"}],"filters":[{"attributePath":"enrolmentState","operator":"EQUALS","comparisonValue":"ENROLLED"},{"attributePath":"lastHeartbeatAt","operator":"LESS_THAN","comparisonValue":"@now(-60)"}],"pageSize":20,"sortable":true,"description":"Overdue: enrolled machines whose last heartbeat is older than 60 minutes. Empty = every enrolled machine reports.","queryName":"agent-hosts","queryRtId":"6a27aa5100000000000000a1","queryFamily":"runtime"}'
