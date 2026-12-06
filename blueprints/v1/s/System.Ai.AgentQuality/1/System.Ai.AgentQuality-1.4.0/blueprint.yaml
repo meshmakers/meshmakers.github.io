@@ -1,0 +1,93 @@
+$schema: https://schemas.meshmakers.cloud/blueprint-meta.schema.json
+blueprintId: System.Ai.AgentQuality-1.4.0
+description: |
+  Agent quality on a MeshBoard, for any tenant that operates agents (AB#10051). An agent-quality collector (for example
+  octo-claude-pm agent_quality.py --publish-octomesh, a client-credentials client) writes the five agent-quality types
+  of System.Ai 4.14.0 into the tenant; this blueprint seeds the board and the queries that read them. It writes no
+  data itself.
+
+  Seeds:
+  - MeshBoard "Agent quality" (rtWellKnownName agent-quality): one table per collector source (kassandra, reviewApp,
+    codeRabbit, refusals, reopen, mergeQueue, cycle, evals, mergeGuard) with one row per release, calendar month and
+    MetricKey; the worse marks (rows <table>.<column>.worse with Count 1, written by the collector, not computed by the
+    board); the stale notice (publications in the last 36 hours, 0 = stale, and the newest publication with Partial in
+    red); the agent incidents (Missing and older than 7 days, and all incidents with TrackerRef, RuleId, OccurredAt,
+    ScenarioStatus and CoveredByScenarioId); the eval results per case; the releases; and the legend "a green eval row
+    is no proof that a rule change is harmless".
+  - Five runtime queries (System/SimpleRtQuery) over AgentQualityMetric, AgentQualityPublication, AgentIncident,
+    AgentEvalResult and AgentDefinitionRelease.
+
+  The "last 36 hours" and "older than 7 days" filters use the server-side comparison value @now(<minutes>), so they do
+  not depend on a board time filter (the board has none).
+
+  It seeds no role, pipeline, configuration or secret, and (before 1.3.0) no client: the collector client and its rights are set up per
+  tenant (concept docs/concepts/agent-operations-model.md, section 8). Not service-managed: a tenant gets it only with
+  InstallBlueprint, and UninstallBlueprint removes the board and the queries again.
+
+  1.1.0 adds the MeshBoard "Open decisions" (rtWellKnownName open-decisions): the open decision requests of
+  the decision register (System.Ai/DecisionRequest of System.Ai 4.16, written only through the channel
+  System.Ai/DecisionRegister of the AI service) by deadline, with title, the tracker comment of the question, the
+  named deciders and the blocked work items; plus its runtime query decision-requests. 1.1.0 needs System.Ai 4.16;
+  1.0.0 stays installable on a tenant with System.Ai 4.14 or 4.15.
+  1.1.1 changes only the hint of the "Open decisions" board: answers are given in Refinery Studio; the AI service
+  takes them only with a Studio token of a named decider.
+  1.1.2 fixes the "Open decisions" board, which did not load ("Invalid column paths: deciders"): Deciders is a
+  StringArray, so the query and the table read the column deciders[*] (all deciders), the query column the CK engine
+  offers for an array. The hint names the Studio page where it is: Home > Decisions. The CK model is unchanged.
+  1.1.3 adds the row action "Open decision" to the table of the "Open decisions" board: Refinery Studio opens
+  Home > Decisions with that request selected (AB#10169; Studio provides the handler for this board's rtId). The query
+  decision-requests returns the rtId column for it; no table column shows it. The CK model is unchanged.
+  1.2.0 adds two MeshBoards: "Backlog" (rtWellKnownName backlog, view 1: the Epics by significance and their
+  Features from the backlog mirror System.Ai/BacklogItem of System.Ai 4.18 - written only through the channel
+  System.Ai/BacklogMirror of the AI service -, who works on what, the WIP per workstation; no hours or KPIs) and "Agent
+  time" (rtWellKnownName agent-time, view 2: planned against actual lane and gate hours per Feature and Epic, hours by
+  agent role, step and plugin version, the top five time sinks; never per person or workstation), with the runtime
+  queries backlog-items and agent-time-ranked. 1.2.0 needs System.Ai 4.18; 1.1.x stays installable on 4.16 and 4.17.
+  1.2.0 also adds the start board "Agent operations" (rtWellKnownName agent-operations: the active Features with owner
+  and workstation, the running agent sessions per Feature and machine from the session registry of System.Ai 4.17,
+  the time of the last backlog sync and how to start a sync - in the tracker's pipeline, nothing is triggered from the
+  tenant) with the queries agent-sessions and backlog-last-sync, and pins the boards of this blueprint as tabs on
+  Studio's Home: Agent operations, Backlog, Agent time, Agent quality, Open decisions. It does not take the Home board
+  itself (well-known name cockpit), which another blueprint or the tenant may own.
+  1.2.1 fixes two tables (AB#10517). "Last sync" on Agent operations showed one row per mirrored item; it now reads the
+  grouping query backlog-sync-summary (the open mirrored items grouped by SyncedAt, with their number): the hourly
+  complete sync stamps every open item, so the table shows one row, the time of the last sync and the item count. The query backlog-last-sync is no longer seeded (a Full update removes it; it is
+  unused otherwise). "WIP per workstation" on Backlog read the collector's metric rows (wip.features) and stayed empty
+  while the mirror already held Features tagged wip:; it now reads the grouping query backlog-wip-per-workstation
+  over the backlog mirror (Active and Resolved Features with a wip: tag, counted per tag, as backlog_sync.py counts
+  WIP). "Over the WIP limit" still reads the collector's wip.features.worse rows. The CK model
+  is unchanged.
+  1.3.0 adds the agent hosts of System.Ai 4.20 (System.Ai/AgentHost, written only through the channel
+  System.Ai/AgentHosts of the AI service): the query agent-hosts and two tables on "Agent operations" - "Hosts online"
+  (enrolled, heartbeat in the last 60 minutes) and "Hosts overdue" (enrolled, last heartbeat older than 60 minutes, via
+  @now(-60)). It also seeds the provisioner client ai-agent-host-provisioner (rtWellKnownName agent-host-provisioner)
+  with exactly the role ClientProvisioning of System.Identity.Bootstrap 1.13.0 and no secret: the AI service creates and
+  disables the host clients with it and sends its secret over the identity data bus from its own configuration. This is
+  the one client this blueprint seeds; it needs System.Identity 3.10. 1.2.x stays installable on System.Ai 4.18 and 4.19.
+  1.4.0 (AB#10092) adds the session commands of System.Ai 4.21 (System.Ai/SessionCommand, written only through the
+  channel System.Ai/SessionCommands of the AI service): the query session-commands, the board "Session commands"
+  (running sessions with the row action "Stop session", scheduled, missed/refused/failed, last 7 days) and the row action
+  "Start session" on the Epic and Feature tables of "Backlog". Refinery Studio handles both row actions (keyed on the
+  board rtIds) with a dialog that offers only the signed-in person's own enrolled hosts and the fixed role list.
+
+# System.Ai 4.14 brings the five agent-quality types; System.UI 2.2 is the floor of Dashboard/DashboardWidget with the
+# Config JSON the widgets here use (table, kpi, markdown) - the same floor as the other boards seeded by blueprints.
+# Both models are service-managed and already on an AI tenant.
+# 1.1.0: System.Ai 4.16 brings DecisionRequest. 1.2.0: System.Ai 4.18 brings BacklogItem.
+# 1.3.0: System.Ai 4.20 brings AgentHost; System.Identity 3.10 the ClientProvisioning role of the provisioner client.
+# 1.4.0: System.Ai 4.21 brings SessionCommand.
+ckModelDependencies:
+  - System.Ai-[4.21,5.0)
+  - System.UI-[2.2,3.0)
+  - System.Identity-[3.10,4.0)
+
+# One file per concern; the engine merges them before importing.
+seedDataPaths:
+  - seed-data/queries.yaml
+  - seed-data/board-quality.yaml
+  - seed-data/board-decisions.yaml
+  - seed-data/board-backlog.yaml
+  - seed-data/board-operations.yaml
+  - seed-data/board-hosts.yaml
+  - seed-data/provisioner-client.yaml
+  - seed-data/board-commands.yaml
