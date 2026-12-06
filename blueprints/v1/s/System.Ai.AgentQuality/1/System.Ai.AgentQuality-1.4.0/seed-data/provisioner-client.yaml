@@ -1,0 +1,50 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# 1.3.0: the provisioner client of the agent host channel (System.Ai 4.20). The AI service creates one client per agent
+# host (agent-host-<WorkstationId>) and disables it on revocation, with tokens of this client. It holds exactly the role
+# ClientProvisioning (System.Identity.Bootstrap 1.13.0, fixed rtId 660...64), which the identity service narrows to the
+# clients this client created itself, with a configured prefix (Identity:ClientProvisioning:AllowedClientIdPrefixes =
+# agent-host-), as client_credentials clients without roles, URIs or mirrors. Assigned here, through the seed, and never
+# to a user, a group or an administrator role; removing this seed (or uninstalling the blueprint) removes the client and
+# its role edge, never the role.
+#
+# Nothing secret is in this file: Secrets is empty. The AI service sends the secret of exactly this client id (and no
+# other) over the identity data bus, from its deployment configuration AgentHosts:ProvisionerClientSecret (at least 256
+# bit, from the secret store), only in a tenant AgentHosts:AllowedHosts names and only while this seeded client exists.
+dependencies:
+  - System.Identity-[3.10,4.0)
+entities:
+  - rtId: '6a27aa5100000000000000a0'
+    ckTypeId: System.Identity/Client
+    rtWellKnownName: agent-host-provisioner
+    attributes:
+      - id: System/Enabled
+        value: true
+      - id: System.Identity/ClientId
+        value: ai-agent-host-provisioner
+      - id: System/Name
+        value: Agent host provisioner
+      - id: System/Description
+        value: Service client of the AI service that creates and disables the agent host clients (agent-host-*). Role ClientProvisioning only; its secret comes from the AI service's configuration.
+      - id: System.Identity/ProtocolType
+        value: oidc
+      - id: System.Identity/RequireClientSecret
+        value: true
+      - id: System.Identity/Secrets
+        value: []
+      - id: System.Identity/AllowedGrantTypes
+        value:
+          - client_credentials
+      - id: System.Identity/AllowedScopes
+        value:
+          - octo_api
+      - id: System.Identity/AllowOfflineAccess
+        value: false
+      - id: System.Identity/RequireConsent
+        value: false
+      - id: System.Identity/AutoProvisionInChildTenants
+        value: false
+    associations:
+      # ClientProvisioning (System.Identity.Bootstrap 1.13.0).
+      - roleId: System.Identity/AssignedRole
+        targetRtId: '660000000000000000000064'
+        targetCkTypeId: System.Identity/Role
