@@ -1,0 +1,1283 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - Meshmakers.Accounting-[3.1.0,4.0)
+  - System.Communication-[4.5,5.0)
+  - System.Files-[1.0,2.0)
+  - System.Identity-[3.0,4.0)
+  - System.UI-[2.2,3.0)
+entities:
+  # --- Pipelines: edit-document (document page editor, AB#4760) ---
+  # Server side of the document page editor: assembles a corrected PDF from one or
+  # more source uploads via an ordered page-op list (rotate 90° steps, crop,
+  # reorder, delete pages, merge across sources — TransformPdf@1), stages it as a
+  # NEW UploadedDocument (re-runs analysis) and cascade-deletes the source uploads,
+  # their stored files and — when the caller passes deleteDocRtIds — the superseded
+  # AccountingDocuments that were built from the old (wrongly oriented/split)
+  # source. Callers editing a shared multi-invoice source (PageFrom/PageTo,
+  # AB#4543) must pass ALL documents that depend on the edited uploads, because
+  # the source files are deleted (outside the retention lock).
+  # AB#10318: a photo source edited into one page without a crop (rotate only) keeps its photo path - the edited
+  # upload gets its own copy of the original photo (rotation as EXIF orientation) as OriginalImageFileRtId, so
+  # Document Analysis runs the photo OCR and the vision step like for a fresh photo upload.
+  # AB#5780 (decision 2026-10-09): under the retention lock the edit is NOT refused but
+  # REPLACES (response replacedUnderRetention: true + lockedDocuments): the edited version is
+  # staged, the sources stay and the superseded documents are CANCELLED instead of deleted,
+  # while any affected document - named in
+  # deleteDocRtIds, produced by a source upload or linking a source file - is under the
+  # retention lock. The app tells the user before the edit that it will replace.
+  - rtId: 67d4a2f0b2e4d8c3a1f00140
+    ckTypeId: System.Communication/DataFlow
+    attributes:
+      - id: System/Name
+        value: Edit Document
+      - id: System/Description
+        value: Rotates, crops, reorders and merges source PDF pages into a corrected document that re-runs analysis
+  - rtId: 67d4a2f0b2e4d8c3a1f00141
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # AB#7800: runs as the blueprint pipeline identity (ServiceAccountConfig, AccountingManagement) instead of
+      # the adapter account octo-pipeline-sa-*; a pipeline is redeployed for a Uses edge to take effect.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: 67d4a2f0b2e4d8c3a1f00140
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: Edit Document Pipeline
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: >-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /editDocument
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+                - AccountingEmployee
+          transformations:
+            # Guard: need at least one source upload. The op list is validated by
+            # TransformPdf@1 itself (fails the run when empty or out of range).
+            - type: If@1
+              description: Only proceed when at least one source upload is given
+              path: $.body.uploadRtIds[0]
+              operator: NotEquals
+              valueType: String
+              transformations:
+                # --- AB#10531 write gate (BEFORE anything is read for the edit or written) ---------
+                # The route admits AccountingManagement AND AccountingEmployee, and the upload and document
+                # data policies (aa..322/323) ship in AuditOnly, so nothing on the platform stops an employee
+                # from naming someone else's upload or document. Since AB#10531 the two file inserts below run
+                # as the pipeline identity (ServiceAccountConfig, FileManagement - no accounting role grants
+                # files.manage, so as the caller every edit failed with 4973), so this gate decides before
+                # anything is written:
+                #   * every id in uploadRtIds must be an UploadedDocument and every id in deleteDocRtIds an
+                #     AccountingDocument of this tenant, read AS THE CALLER;
+                #   * AccountingManagement may name any of them; AccountingEmployee only items whose
+                #     OwnerUserId is their own subject (the owned-only rule of aa..323);
+                #   * the files the edit replaces are read from these gated uploads (FileRtId,
+                #     OriginalImageFileRtId) into $.gateFiles - never from the request; a candidate file that is
+                #     not spelled as a stored rtId (24 lower-case hex), that another upload outside the request
+                #     also references, or (for an employee) that a document of someone else links, refuses the
+                #     request; every candidate must be a stored file with PDF or image content (no folder, no
+                #     handover ZIP, no export) and no handover delivery may name it; these referrer lookups are
+                #     read as the pipeline identity (they only feed DENY or keep a file, so they must see
+                #     everything), and the retention lock guard checks every candidate file;
+                #   * the replaced files are deleted AS THE CALLER, never as the pipeline identity, and only
+                #     $.gateDeletable - the gated files in the Documents root folder whose only referrers are the
+                #     gated uploads and their own (or named) documents. A caller without FileManagement cannot
+                #     delete them: the edit still succeeds, the files stay as orphans and a warning is logged.
+                #     Worst case an orphan file, never a lost one (the elevated cleanup is a separate change).
+                # A malformed request, an unknown id, an id of another type or tenant and a foreign item all get
+                # the SAME answer (statusCode 403 in the body, no existence leak) and nothing is written.
+                # Tested by scripts/edit_document_owner_gate_test.py.
+                - type: WriteVerifiedCaller@1
+                  description: AB#10531 caller identity for the write gate
+                  targetPath: $.caller
+                - type: SetPrimitiveValue@1
+                  description: Deny unless the gate below allows
+                  targetPath: $.gate
+                  value: "DENY"
+                  valueType: String
+                - type: ExecuteCSharp@1
+                  description: AB#10531 request shape check
+                  usings:
+                    - System
+                    - System.Linq
+                    - System.Text.Json
+                    - System.Text.RegularExpressions
+                  returnType: String
+                  arguments:
+                    - name: uploadRtIds
+                      valuePath: $.body.uploadRtIds
+                      dataType: RecordArray
+                    - name: deleteDocRtIds
+                      valuePath: $.body.deleteDocRtIds
+                      dataType: RecordArray
+                  targetPath: $.gateShape
+                  code: |
+                    // Only well-formed rtIds are looked up: at least one upload, documents optional.
+                    Func<object, string> S = o => {
+                      if (o == null) return null;
+                      if (o is string) return (string)o;
+                      var e = o is JsonElement ? (JsonElement)o : JsonSerializer.SerializeToElement(o);
+                      return e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+                    };
+                    var hex = new Regex("^[0-9a-fA-F]{24}$");
+                    var ups = (uploadRtIds ?? new object[0]).Select(S).ToList();
+                    if (ups.Count == 0 || !ups.All(id => id != null && hex.IsMatch(id))) return "BAD";
+                    var docs = (deleteDocRtIds ?? new object[0]).Select(S).ToList();
+                    return docs.All(id => id != null && hex.IsMatch(id)) ? "OK" : "BAD";
+                - type: If@1
+                  description: AB#10531 - only a well-formed request is looked up
+                  path: $.gateShape
+                  operator: Equals
+                  value: "OK"
+                  valueType: String
+                  transformations:
+                    - type: GetRtEntitiesById@1
+                      description: AB#10531 - load the named uploads as the caller (owners and files for the gate)
+                      ckTypeId: Meshmakers.Accounting/UploadedDocument
+                      rtIdsPath: $.body.uploadRtIds
+                      targetPath: $.gateUps
+                    - type: WriteJson@1
+                      targetPath: $.gateDocs
+                      jsonString: '{"Items":[],"TotalCount":0}'
+                    - type: If@1
+                      description: AB#10531 - superseded documents named by the caller
+                      path: $.body.deleteDocRtIds[0]
+                      operator: NotEquals
+                      valueType: String
+                      transformations:
+                        - type: GetRtEntitiesById@1
+                          description: AB#10531 - load the named documents as the caller (owners for the gate)
+                          ckTypeId: Meshmakers.Accounting/AccountingDocument
+                          rtIdsPath: $.body.deleteDocRtIds
+                          targetPath: $.gateDocs
+                    - type: ExecuteCSharp@1
+                      description: AB#10531 files of the named uploads - the only files the edit may delete
+                      usings:
+                        - System
+                        - System.Collections.Generic
+                        - System.Linq
+                        - System.Text.Json
+                      returnType: String
+                      arguments:
+                        - name: uploads
+                          valuePath: $.gateUps.Items
+                          dataType: RecordArray
+                      targetPath: $.gateFilesJson
+                      code: |
+                        // JSON array of the distinct FileRtId and OriginalImageFileRtId of the loaded uploads.
+                        Func<object, JsonElement> El = o => o is JsonElement ? (JsonElement)o : JsonSerializer.SerializeToElement(o);
+                        Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                          if (e.ValueKind == JsonValueKind.Object)
+                            foreach (var p in e.EnumerateObject())
+                              if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                          return default(JsonElement);
+                        };
+                        var files = new List<string>();
+                        foreach (var o in uploads ?? new object[0]) {
+                          if (o == null) continue;
+                          var a = Prop(El(o), "Attributes");
+                          foreach (var name in new[] { "FileRtId", "OriginalImageFileRtId" }) {
+                            var v = Prop(a, name);
+                            var s = v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                            if (string.IsNullOrWhiteSpace(s)) continue;
+                            s = s.Trim();
+                            if (!files.Any(f => string.Equals(f, s, StringComparison.OrdinalIgnoreCase))) files.Add(s);
+                          }
+                        }
+                        return JsonSerializer.Serialize(files);
+                    - type: WriteJson@1
+                      targetPath: $.gateFiles
+                      jsonStringPath: $.gateFilesJson
+                    - type: WriteJson@1
+                      targetPath: $.gateRefByFile
+                      jsonString: '{"Items":[],"TotalCount":0}'
+                    - type: WriteJson@1
+                      targetPath: $.gateRefByImage
+                      jsonString: '{"Items":[],"TotalCount":0}'
+                    - type: WriteJson@1
+                      targetPath: $.gateDocLinks
+                      jsonString: '[]'
+                    - type: WriteJson@1
+                      targetPath: $.gateFileItems
+                      jsonString: '{"Items":[],"TotalCount":0}'
+                    - type: WriteJson@1
+                      targetPath: $.gateRefByZip
+                      jsonString: '{"Items":[],"TotalCount":0}'
+                    - type: WriteJson@1
+                      targetPath: $.gateProduced
+                      jsonString: '[]'
+                    - type: WriteJson@1
+                      targetPath: $.gateFileRoots
+                      jsonString: '[]'
+                    # The referrer evidence below only ever DENIES, so it must be complete: it is read as the
+                    # pipeline identity, not the caller - under Enforce (aa..322/323) an employee would not see a
+                    # colleague's upload or document and an empty answer would wrongly ALLOW (Kassandra round 1,
+                    # finding 2). Its result never leaves the gate (ALLOW/DENY only).
+                    - type: If@1
+                      description: AB#10531 - the named uploads have files - who else references them
+                      path: $.gateFiles[0]
+                      operator: NotEquals
+                      valueType: String
+                      transformations:
+                        - type: GetRtEntitiesByType@1
+                          description: AB#10531 - uploads whose stored file is one of the candidate files
+                          identity: ServiceAccount
+                          ckTypeId: Meshmakers.Accounting/UploadedDocument
+                          targetPath: $.gateRefByFile
+                          take: 1000
+                          fieldFilters:
+                            - attributePath: FileRtId
+                              operator: In
+                              comparisonValuePath: $.gateFiles
+                        - type: GetRtEntitiesByType@1
+                          description: AB#10531 - uploads whose original photo is one of the candidate files
+                          identity: ServiceAccount
+                          ckTypeId: Meshmakers.Accounting/UploadedDocument
+                          targetPath: $.gateRefByImage
+                          take: 1000
+                          fieldFilters:
+                            - attributePath: OriginalImageFileRtId
+                              operator: In
+                              comparisonValuePath: $.gateFiles
+                        - type: GetAssociationTargets@1
+                          description: AB#10531 - documents whose System/Related file is a candidate file
+                          identity: ServiceAccount
+                          originRtIdPath: $.gateFiles[*]
+                          originCkTypeId: System.Files/FileSystemItem
+                          targetCkTypeId: Meshmakers.Accounting/AccountingDocument
+                          associationRoleId: System/Related
+                          graphDirection: Inbound
+                          targetPath: $.gateDocLinks
+                        # Every candidate must be a stored PDF or photo (a FileSystemItem with PDF or image content),
+                        # never a folder, a handover ZIP or a camt/SEPA export an owner pointed their upload at.
+                        - type: GetRtEntitiesById@1
+                          description: AB#10531 - the candidate files themselves (only PDFs and photos may go)
+                          identity: ServiceAccount
+                          ckTypeId: System.Files/FileSystemItem
+                          rtIdsPath: $.gateFiles
+                          targetPath: $.gateFileItems
+                        - type: GetRtEntitiesByType@1
+                          description: AB#10531 - handover deliveries whose ZIP is one of the candidate files
+                          identity: ServiceAccount
+                          ckTypeId: Meshmakers.Accounting/HandoverDelivery
+                          targetPath: $.gateRefByZip
+                          take: 1000
+                          fieldFilters:
+                            - attributePath: ZipFileRtId
+                              operator: In
+                              comparisonValuePath: $.gateFiles
+                        - type: GetAssociationTargets@1
+                          description: AB#10531 - documents the named uploads produced (their own documents)
+                          identity: ServiceAccount
+                          originRtIdPath: $.gateUps.Items[*].RtId
+                          originCkTypeId: Meshmakers.Accounting/UploadedDocument
+                          targetCkTypeId: Meshmakers.Accounting/AccountingDocument
+                          associationRoleId: Meshmakers.Accounting/UploadedToDocument
+                          graphDirection: Outbound
+                          targetPath: $.gateProduced
+                        # Kassandra round 2: a stored PDF or photo of another app or folder is no accounting
+                        # upload's file; only a file whose System/ParentChild parent is the Documents root folder
+                        # (where every accounting upload file is stored) may go.
+                        - type: GetAssociationTargets@1
+                          description: AB#10531 - the Documents root folder each candidate file sits in
+                          identity: ServiceAccount
+                          originRtIdPath: $.gateFiles[*]
+                          originCkTypeId: System.Files/FileSystemItem
+                          targetCkTypeId: System.Files/FolderRoot
+                          associationRoleId: System/ParentChild
+                          graphDirection: Outbound
+                          targetPath: $.gateFileRoots
+                          fieldFilters:
+                            - attributePath: RtWellKnownName
+                              operator: Equals
+                              comparisonValue: Documents
+                    - type: ExecuteCSharp@1
+                      description: AB#10531 edit-document write gate
+                      usings:
+                        - System
+                        - System.Collections.Generic
+                        - System.Linq
+                        - System.Text.Json
+                      returnType: String
+                      arguments:
+                        - name: requestedUploads
+                          valuePath: $.body.uploadRtIds
+                          dataType: RecordArray
+                        - name: uploads
+                          valuePath: $.gateUps.Items
+                          dataType: RecordArray
+                        - name: requestedDocs
+                          valuePath: $.body.deleteDocRtIds
+                          dataType: RecordArray
+                        - name: docs
+                          valuePath: $.gateDocs.Items
+                          dataType: RecordArray
+                        - name: refByFile
+                          valuePath: $.gateRefByFile.Items
+                          dataType: RecordArray
+                        - name: refByImage
+                          valuePath: $.gateRefByImage.Items
+                          dataType: RecordArray
+                        - name: docLinks
+                          valuePath: $.gateDocLinks
+                          dataType: RecordArray
+                        - name: candidates
+                          valuePath: $.gateFiles
+                          dataType: RecordArray
+                        - name: fileItems
+                          valuePath: $.gateFileItems.Items
+                          dataType: RecordArray
+                        - name: refByZip
+                          valuePath: $.gateRefByZip.Items
+                          dataType: RecordArray
+                        - name: subject
+                          valuePath: $.caller.subjectId
+                          dataType: String
+                        - name: roles
+                          valuePath: $.caller.roles
+                          dataType: StringArray
+                      targetPath: $.gate
+                      code: |
+                        Func<object, JsonElement> El = o => o is JsonElement ? (JsonElement)o : JsonSerializer.SerializeToElement(o);
+                        Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                          if (e.ValueKind == JsonValueKind.Object)
+                            foreach (var p in e.EnumerateObject())
+                              if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                          return default(JsonElement);
+                        };
+                        Func<object, string> S = o => {
+                          if (o == null) return null;
+                          if (o is string) return (string)o;
+                          var e = El(o);
+                          return e.ValueKind == JsonValueKind.String ? e.GetString()
+                            : (e.ValueKind == JsonValueKind.Null || e.ValueKind == JsonValueKind.Undefined) ? null : e.ToString();
+                        };
+                        Func<string, string> Key = s => (s ?? "").Trim().ToLowerInvariant();
+                        // rtId -> OwnerUserId of every entity a lookup returned (entities straight or grouped per origin).
+                        Func<object[], Dictionary<string, string>> Owners = arr => {
+                          var map = new Dictionary<string, string>();
+                          foreach (var o in arr ?? new object[0]) {
+                            if (o == null) continue;
+                            var e = El(o); var items = Prop(e, "Items");
+                            var list = items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().ToList() : new List<JsonElement> { e };
+                            foreach (var d in list) {
+                              var id = S(Prop(d, "RtId"));
+                              if (!string.IsNullOrWhiteSpace(id)) map[Key(id)] = S(Prop(Prop(d, "Attributes"), "OwnerUserId"));
+                            }
+                          }
+                          return map;
+                        };
+                        if (string.IsNullOrWhiteSpace(subject)) return "DENY";
+                        var r = roles ?? new string[0];
+                        var manager = r.Contains("AccountingManagement");
+                        if (!manager && !r.Contains("AccountingEmployee")) return "DENY";
+                        var wantedUps = (requestedUploads ?? new object[0]).Select(S).Select(Key).Distinct().ToList();
+                        if (wantedUps.Count == 0 || wantedUps.Any(id => id.Length == 0)) return "DENY";
+                        var wantedDocs = (requestedDocs ?? new object[0]).Select(S).Select(Key).Distinct().ToList();
+                        if (wantedDocs.Any(id => id.Length == 0)) return "DENY";
+                        var foundUps = Owners(uploads);
+                        var foundDocs = Owners(docs);
+                        if (wantedUps.Any(id => !foundUps.ContainsKey(id))) return "DENY";
+                        if (wantedDocs.Any(id => !foundDocs.ContainsKey(id))) return "DENY";
+                        // A candidate file of a named upload that ANOTHER upload references is not this edit's to delete.
+                        foreach (var other in Owners(refByFile).Keys.Concat(Owners(refByImage).Keys))
+                          if (!wantedUps.Contains(other)) return "DENY";
+                        // A handover ZIP is never an upload's file.
+                        if (Owners(refByZip).Count > 0) return "DENY";
+                        // Every candidate is a stored file with PDF or image content - no folder, ZIP or export.
+                        var content = new Dictionary<string, string>();
+                        foreach (var o in fileItems ?? new object[0]) {
+                          if (o == null) continue;
+                          var f = El(o); var id = S(Prop(f, "RtId"));
+                          if (string.IsNullOrWhiteSpace(id)) continue;
+                          var c = Prop(Prop(f, "Attributes"), "Content");
+                          if (c.ValueKind == JsonValueKind.String) {
+                            try { c = JsonDocument.Parse(c.GetString()).RootElement; } catch (JsonException) { c = default(JsonElement); }
+                          }
+                          // Media type only: "application/pdf; name=x.pdf" is a PDF (Kassandra round 2).
+                          content[Key(id)] = (S(Prop(c, "ContentType")) ?? "").Split(';')[0].Trim().ToLowerInvariant();
+                        }
+                        // A candidate must be spelled as a stored rtId (24 lower-case hex): the referrer lookups
+                        // (FileRtId / OriginalImageFileRtId In $.gateFiles) compare strings, so an upper-case or
+                        // padded spelling of a colleague's file id would hide its referrers (Teiresias round 3).
+                        foreach (var raw in (candidates ?? new object[0]).Select(S)) {
+                          if (raw == null || raw.Length != 24 || !raw.All(ch => (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return "DENY";
+                        }
+                        foreach (var cand in (candidates ?? new object[0]).Select(S).Select(Key)) {
+                          string type;
+                          if (cand.Length == 0 || !content.TryGetValue(cand, out type)) return "DENY";
+                          if (type != "application/pdf" && !type.StartsWith("image/")) return "DENY";
+                        }
+                        if (manager) return "ALLOW";
+                        var me = subject.Trim();
+                        Func<string, bool> Mine = s => !string.IsNullOrWhiteSpace(s) && string.Equals(s.Trim(), me, StringComparison.Ordinal);
+                        if (!wantedUps.All(id => Mine(foundUps[id]))) return "DENY";
+                        if (!wantedDocs.All(id => Mine(foundDocs[id]))) return "DENY";
+                        // An employee never removes the original of someone else's document.
+                        if (!Owners(docLinks).Values.All(Mine)) return "DENY";
+                        return "ALLOW";
+                    # Which of the gated files the caller's delete loop may remove ($.gateDeletable, a subset of
+                    # $.gateFiles). Invariant (Frigg, round 1): a file goes only when (a) it is a stored PDF or image
+                    # in the Documents root folder (System/ParentChild, Kassandra round 2) whose ONLY referrers are the gated uploads and their own documents - every linking document is
+                    # one the named uploads produced (UploadedToDocument) or one the caller named for deletion, at most
+                    # ONE linking document is kept, and no handover delivery names it (all read as the pipeline
+                    # identity) - and (b) it was the value of FileRtId / OriginalImageFileRtId of a gated upload as
+                    # stored before the edit ($.gateFiles, never the request). Anything not proven stays: at worst an
+                    # orphan file, never a lost one.
+                    - type: ExecuteCSharp@1
+                      description: AB#10531 files the edit may really delete
+                      usings:
+                        - System
+                        - System.Collections.Generic
+                        - System.Linq
+                        - System.Text.Json
+                      returnType: String
+                      arguments:
+                        - name: candidates
+                          valuePath: $.gateFiles
+                          dataType: RecordArray
+                        - name: docLinks
+                          valuePath: $.gateDocLinks
+                          dataType: RecordArray
+                        - name: produced
+                          valuePath: $.gateProduced
+                          dataType: RecordArray
+                        - name: namedDocs
+                          valuePath: $.gateDocs.Items
+                          dataType: RecordArray
+                        - name: fileItems
+                          valuePath: $.gateFileItems.Items
+                          dataType: RecordArray
+                        - name: refByZip
+                          valuePath: $.gateRefByZip.Items
+                          dataType: RecordArray
+                        - name: fileRoots
+                          valuePath: $.gateFileRoots
+                          dataType: RecordArray
+                      targetPath: $.gateDeletableJson
+                      code: |
+                        Func<object, JsonElement> El = o => o is JsonElement ? (JsonElement)o : JsonSerializer.SerializeToElement(o);
+                        Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                          if (e.ValueKind == JsonValueKind.Object)
+                            foreach (var p in e.EnumerateObject())
+                              if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                          return default(JsonElement);
+                        };
+                        Func<object, string> S = o => {
+                          if (o == null) return null;
+                          if (o is string) return (string)o;
+                          var e = El(o);
+                          return e.ValueKind == JsonValueKind.String ? e.GetString()
+                            : (e.ValueKind == JsonValueKind.Null || e.ValueKind == JsonValueKind.Undefined) ? null : e.ToString();
+                        };
+                        Func<string, string> Key = s => (s ?? "").Trim().ToLowerInvariant();
+                        // rtIds of the entities of a lookup (straight, or grouped per origin as { OriginRtId, Items }).
+                        Func<object[], HashSet<string>> Ids = arr => {
+                          var set = new HashSet<string>();
+                          foreach (var o in arr ?? new object[0]) {
+                            if (o == null) continue;
+                            var e = El(o); var items = Prop(e, "Items");
+                            var list = items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().ToList() : new List<JsonElement> { e };
+                            foreach (var d in list) { var id = S(Prop(d, "RtId")); if (!string.IsNullOrWhiteSpace(id)) set.Add(Key(id)); }
+                          }
+                          return set;
+                        };
+                        var own = Ids(produced);
+                        var named = Ids(namedDocs);
+                        if (Ids(refByZip).Count > 0) return "[]";
+                        // file -> linking documents (GetAssociationTargets groups per origin file).
+                        var links = new Dictionary<string, HashSet<string>>();
+                        foreach (var o in docLinks ?? new object[0]) {
+                          if (o == null) continue;
+                          var g = El(o); var origin = Key(S(Prop(g, "OriginRtId")));
+                          if (origin.Length == 0) return "[]";
+                          HashSet<string> set;
+                          if (!links.TryGetValue(origin, out set)) links[origin] = set = new HashSet<string>();
+                          set.UnionWith(Ids(new object[] { o }));
+                        }
+                        var media = new HashSet<string>();
+                        foreach (var o in fileItems ?? new object[0]) {
+                          if (o == null) continue;
+                          var f = El(o); var c = Prop(Prop(f, "Attributes"), "Content");
+                          if (c.ValueKind == JsonValueKind.String) {
+                            try { c = JsonDocument.Parse(c.GetString()).RootElement; } catch (JsonException) { c = default(JsonElement); }
+                          }
+                          var type = (S(Prop(c, "ContentType")) ?? "").Split(';')[0].Trim().ToLowerInvariant();
+                          if (type == "application/pdf" || type.StartsWith("image/")) media.Add(Key(S(Prop(f, "RtId"))));
+                        }
+                        // Files whose parent is the Documents root folder (GetAssociationTargets groups per origin file).
+                        var inDocuments = new HashSet<string>();
+                        foreach (var o in fileRoots ?? new object[0]) {
+                          if (o == null) continue;
+                          var g = El(o); var origin = Key(S(Prop(g, "OriginRtId")));
+                          var items = Prop(g, "Items");
+                          if (origin.Length == 0 || items.ValueKind != JsonValueKind.Array) continue;
+                          foreach (var root in items.EnumerateArray())
+                            if (string.Equals(S(Prop(root, "RtWellKnownName")), "Documents", StringComparison.Ordinal)) inDocuments.Add(origin);
+                        }
+                        var keep = new List<string>();
+                        foreach (var cand in candidates ?? new object[0]) {
+                          var id = (S(cand) ?? "").Trim();
+                          var k = Key(id);
+                          if (k.Length == 0 || !media.Contains(k) || !inDocuments.Contains(k)) continue;
+                          HashSet<string> docs;
+                          if (!links.TryGetValue(k, out docs)) docs = new HashSet<string>();
+                          if (!docs.All(d => own.Contains(d) || named.Contains(d))) continue;
+                          if (docs.Count(d => !named.Contains(d)) > 1) continue;
+                          if (!keep.Any(x => Key(x) == k)) keep.Add(id);
+                        }
+                        return JsonSerializer.Serialize(keep);
+                    - type: WriteJson@1
+                      targetPath: $.gateDeletable
+                      jsonStringPath: $.gateDeletableJson
+                - type: If@1
+                  description: AB#10531 gate denied - 403, nothing written
+                  path: $.gate
+                  operator: NotEquals
+                  value: "ALLOW"
+                  valueType: String
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.statusCode
+                      value: 403
+                      valueType: Int
+                    - type: SetPrimitiveValue@1
+                      targetPath: $._resultType
+                      value: "error"
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $._errorMessage
+                      value: "You are not allowed to edit these inbox items or delete these documents."
+                      valueType: String
+                - type: If@1
+                  description: AB#10531 gate allowed - run the edit
+                  path: $.gate
+                  operator: Equals
+                  value: "ALLOW"
+                  valueType: String
+                  transformations:
+                    # --- AB#5780 retention lock guard (BEFORE anything is written) ---------
+                    # The edit DELETES the source uploads' stored files - which are the
+                    # originals of every AccountingDocument built from them (System/Related)
+                    # - and the superseded documents in deleteDocRtIds. Under the retention
+                    # lock neither may go before RetentionUntil, so the whole edit is refused
+                    # when ANY affected document is locked: the documents named by the
+                    # caller, the documents each source upload produced (UploadedToDocument)
+                    # and every document that links a source file (System/Related - that
+                    # also covers files attached to a document from the inbox, AB#4874,
+                    # which carry no UploadedToDocument edge). Refused = nothing written,
+                    # not even the edited upload; the response says retentionLocked.
+                    # Lock rule as in the app (models/retention.model.ts): locked unless
+                    # RetentionUntil is set and in the past - an unstamped document is
+                    # locked (fail-closed).
+                    - type: GetRtEntitiesById@1
+                      description: Load the source uploads (lock guard)
+                      ckTypeId: Meshmakers.Accounting/UploadedDocument
+                      rtIdsPath: $.body.uploadRtIds
+                      targetPath: $.lkUploads
+                    - type: WriteJson@1
+                      targetPath: $.lkByUpload
+                      jsonString: '[]'
+                    - type: WriteJson@1
+                      targetPath: $.lkByFile
+                      jsonString: '[]'
+                    - type: WriteJson@1
+                      targetPath: $.lkExplicit
+                      jsonString: '{"Items":[],"TotalCount":0}'
+                    - type: If@1
+                      description: Uploads found - documents they produced
+                      path: $.lkUploads.Items[0].RtId
+                      operator: NotEquals
+                      valueType: String
+                      transformations:
+                        - type: GetAssociationTargets@1
+                          description: Documents produced by the source uploads
+                          originRtIdPath: $.lkUploads.Items[*].RtId
+                          originCkTypeId: Meshmakers.Accounting/UploadedDocument
+                          targetCkTypeId: Meshmakers.Accounting/AccountingDocument
+                          associationRoleId: Meshmakers.Accounting/UploadedToDocument
+                          graphDirection: Outbound
+                          targetPath: $.lkByUpload
+                    # AB#10531: over EVERY file the edit deletes ($.gateFiles: FileRtId and OriginalImageFileRtId),
+                    # not only FileRtId - an owner can point the photo attribute at a locked document's original
+                    # (Kassandra round 1, finding 1). For an employee the gate already refused any linking document
+                    # that is not their own, so reading as the caller here sees every linking document.
+                    - type: If@1
+                      description: Source files present - documents linking them
+                      path: $.gateFiles[0]
+                      operator: NotEquals
+                      valueType: String
+                      transformations:
+                        - type: GetAssociationTargets@1
+                          description: Documents whose System/Related file is a source file
+                          originRtIdPath: $.gateFiles[*]
+                          originCkTypeId: System.Files/FileSystemItem
+                          targetCkTypeId: Meshmakers.Accounting/AccountingDocument
+                          associationRoleId: System/Related
+                          graphDirection: Inbound
+                          targetPath: $.lkByFile
+                    - type: If@1
+                      description: Superseded documents named by the caller
+                      path: $.body.deleteDocRtIds[0]
+                      operator: NotEquals
+                      valueType: String
+                      transformations:
+                        - type: GetRtEntitiesById@1
+                          description: Load the documents the caller wants deleted
+                          ckTypeId: Meshmakers.Accounting/AccountingDocument
+                          rtIdsPath: $.body.deleteDocRtIds
+                          targetPath: $.lkExplicit
+                    - type: DateTime@1
+                      description: Lock evaluation instant
+                      operation: Now
+                      targetPath: $.lkNow
+                    # AB#5780: tested by scripts/document_retention_test.py through
+                    # scripts/extraction-check-harness (located by this description).
+                    - type: ExecuteCSharp@1
+                      description: AB#5780 retention lock check
+                      usings:
+                        - System
+                        - System.Linq
+                        - System.Text.Json
+                        - System.Collections.Generic
+                        - System.Globalization
+                      returnType: String
+                      arguments:
+                        - name: byUpload
+                          valuePath: $.lkByUpload
+                          dataType: RecordArray
+                        - name: byFile
+                          valuePath: $.lkByFile
+                          dataType: RecordArray
+                        - name: explicitDocs
+                          valuePath: $.lkExplicit.Items
+                          dataType: RecordArray
+                        - name: now
+                          valuePath: $.lkNow
+                          dataType: Record
+                      targetPath: $.lockJson
+                      code: |
+                        var styles = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal;
+                        Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                        Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                          if (e.ValueKind == JsonValueKind.Object)
+                            foreach (var p in e.EnumerateObject())
+                              if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                          return default(JsonElement);
+                        };
+                        Func<JsonElement, string> Str = e =>
+                          e.ValueKind == JsonValueKind.String ? e.GetString()
+                          : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null
+                          : e.ToString();
+                        DateTime runAt = DateTime.UtcNow;
+                        if (now is DateTime) runAt = ((DateTime)now).ToUniversalTime();
+                        else if (now != null) {
+                          DateTime n;
+                          if (DateTime.TryParse(Str(El(now)), CultureInfo.InvariantCulture, styles, out n)) runAt = n;
+                        }
+                        // Entities straight (GetRtEntitiesById items) or grouped
+                        // ({ OriginRtId, Items } per origin from GetAssociationTargets).
+                        var docs = new Dictionary<string, JsonElement>();
+                        Action<object[]> Collect = arr => {
+                          foreach (var o in arr ?? new object[0]) {
+                            var e = El(o); var items = Prop(e, "Items");
+                            var list = items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().ToList() : new List<JsonElement> { e };
+                            foreach (var d in list) { var id = Str(Prop(d, "RtId")); if (id != null && !docs.ContainsKey(id)) docs[id] = d; }
+                          }
+                        };
+                        Collect(explicitDocs); Collect(byUpload); Collect(byFile);
+                        var locked = new List<Dictionary<string, string>>();
+                        foreach (var kv in docs) {
+                          var a = Prop(kv.Value, "Attributes");
+                          DateTime until = default(DateTime); var s = Str(Prop(a, "RetentionUntil"));
+                          var stamped = s != null && DateTime.TryParse(s, CultureInfo.InvariantCulture, styles, out until);
+                          if (stamped && until <= runAt) continue;
+                          locked.Add(new Dictionary<string, string> {
+                            { "rtId", kv.Key }, { "documentNumber", Str(Prop(a, "DocumentNumber")) },
+                            { "retentionUntil", stamped ? until.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null } });
+                        }
+                        return JsonSerializer.Serialize(new Dictionary<string, object> {
+                          { "checked", docs.Count }, { "locked", locked.Count }, { "docs", locked.Take(20).ToList() } });
+                    - type: WriteJson@1
+                      description: Parse the lock verdict
+                      targetPath: $.lock
+                      jsonStringPath: $.lockJson
+                    # Decision 2026-10-09: a locked edit is NOT refused - it REPLACES. The edited PDF
+                    # becomes a new upload as always, but nothing under the lock is deleted: the
+                    # source files and uploads stay, and the superseded documents are set to
+                    # CANCELLED with a note instead of being deleted (replace + keep the old one).
+                    - type: SetPrimitiveValue@1
+                      description: Default - nothing locked, the edit deletes what it replaces
+                      targetPath: $.keepOriginals
+                      value: false
+                      valueType: Boolean
+                    - type: If@1
+                      description: A locked document is affected - replace and keep the originals
+                      path: $.lock.locked
+                      operator: GreaterThan
+                      value: 0
+                      valueType: Int64
+                      transformations:
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.keepOriginals
+                          value: true
+                          valueType: Boolean
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.replacedUnderRetention
+                          value: true
+                          valueType: Boolean
+                        - type: SelectByPath@1
+                          selectPath:
+                            - path: $.lock.docs
+                              targetPath: $.lockedDocuments
+                        - type: Logger@1
+                          message: AB#5780 editDocument under the retention lock - the edited version is staged, the originals stay and the superseded documents are cancelled.
+                    - type: If@1
+                      description: Run the edit (both modes)
+                      path: $.lock.locked
+                      operator: GreaterEqualsThan
+                      value: 0
+                      valueType: Int64
+                      transformations:
+                        # --- Load the FIRST source's metadata (inherited onto the edited doc) ---
+                        - type: FormatString@1
+                          description: First rtId as a single-element JSON array
+                          format: '["{$.body.uploadRtIds[0]}"]'
+                          targetPath: $.firstIdJson
+                        - type: WriteJson@1
+                          jsonStringPath: $.firstIdJson
+                          targetPath: $.firstIdArr
+                        - type: GetRtEntitiesById@1
+                          description: Load first source UploadedDocument for inherited metadata
+                          ckTypeId: Meshmakers.Accounting/UploadedDocument
+                          rtIdsPath: $.firstIdArr
+                          targetPath: $.firstDoc
+                        # --- Collect each source's stored PDF, IN uploadRtIds ORDER ---
+                        # The op list's sourceIndex refers to positions in this array.
+                        - type: ForEach@1
+                          description: Load each source PDF in the given source order
+                          iterationPath: $.body.uploadRtIds
+                          targetPath: $.docResults
+                          mergePath: $.pdf
+                          maxDegreeOfParallelism: 1
+                          transformations:
+                            - type: FormatString@1
+                              description: Current rtId as single-element JSON array
+                              format: '["{$.key}"]'
+                              targetPath: $.idJson
+                            - type: WriteJson@1
+                              jsonStringPath: $.idJson
+                              targetPath: $.idArr
+                            - type: GetRtEntitiesById@1
+                              description: Load the UploadedDocument to read its stored file rtId
+                              ckTypeId: Meshmakers.Accounting/UploadedDocument
+                              rtIdsPath: $.idArr
+                              targetPath: $.doc
+                            - type: GetFileSystemContent@1
+                              description: Read the stored PDF bytes (base64) into the merge path
+                              rtIdPath: $.doc.Items[0].Attributes.FileRtId
+                              targetPath: $.pdf
+                        # --- Assemble the corrected PDF from the ordered page ops ---
+                        # Strict: an unreadable source aborts the edit instead of silently
+                        # dropping pages from a receipt.
+                        - type: TransformPdf@1
+                          description: Apply rotate/crop/reorder/delete/merge page ops
+                          path: $.docResults
+                          opsPath: $.body.ops
+                          targetPath: $.editedPdf
+                          contentLengthTargetPath: $.editedLen
+                          failOnInvalidPdf: true
+                        - type: ComputeFileHash@1
+                          description: SHA-256 of the edited PDF (fresh content, own hash)
+                          path: $.editedPdf
+                          targetPath: $.fileHash
+                        - type: SetPrimitiveValue@1
+                          description: Edited document file name (re-analysis sets the real identity)
+                          targetPath: $.editedFileName
+                          value: 'Bearbeitet.pdf'
+                          valueType: String
+                        - type: DateTime@1
+                          description: Upload timestamp
+                          operation: Now
+                          targetPath: $.uploadedAt
+                        # AB#10531: written by the pipeline identity (ServiceAccountConfig, FileManagement) - only after the
+                        # write gate admitted the caller, an INSERT with a server-generated rtId under the fixed root folder
+                        # "Documents"; the caller never picks the item. Same for the photo copy below.
+                        - type: CreateFileSystemUpdate@1
+                          description: Store the edited PDF
+                          identity: ServiceAccount
+                          targetPath: $.fileSystemItem
+                          path: $.editedPdf
+                          generateRtId: true
+                          fileNamePath: $.editedFileName
+                          contentType: application/pdf
+                          contentLengthPath: $.editedLen
+                          rootFolderWellKnownName: "Documents"
+                        # --- AB#10318: an edited photo receipt keeps its photo path ---------------------------
+                        # A photo upload (AB#10102) is read from its original photo (OCR image branch) and, when
+                        # that leaves a field missing, by the vision step - both run only when the upload has an
+                        # OriginalImageFileRtId. The edited upload gets its OWN copy of the source's photo when the
+                        # edit turns a single one-page photo source into one page without a crop (rotate only), so
+                        # Document Analysis treats it like a fresh photo upload. The rotation is applied to the
+                        # copy losslessly through the JPEG EXIF orientation tag (no pixel is touched, no image
+                        # library: the script compiler only references assemblies the adapter has loaded): the
+                        # adapter's image downscaler turns the photo upright for the vision call and Tesseract
+                        # orients the text itself. A copy, not a shared reference, because every delete path
+                        # (this pipeline outside the retention lock, the inbox cascade) deletes the photo with its
+                        # upload. Not carried (the edited PDF is read as before): several sources, a source PDF
+                        # with several pages (a tall photo is rendered as several band pages - the photo would
+                        # bring back a band the user deleted), several ops, a crop, and a rotated photo that is
+                        # not a JPEG (no orientation tag to set). The plan runs first, so the photo is loaded
+                        # only for an edit that keeps it. Pinned by scripts/photo_receipt_ocr_test.py.
+                        - type: If@1
+                          description: AB#10318 - the first source kept its original photo
+                          path: $.firstDoc.Items[0].Attributes.OriginalImageFileRtId
+                          operator: NotEquals
+                          valueType: String
+                          transformations:
+                            - type: If@1
+                              description: AB#10318 - a single source (a merge never keeps a photo)
+                              path: $.body.uploadRtIds[1]
+                              operator: Equals
+                              valueType: String
+                              transformations:
+                                - type: ExecuteCSharp@1
+                                  description: AB#10318 photo edit plan - one op on the only page of a one-page source, no crop; the clockwise turn or -1
+                                  usings:
+                                    - System
+                                    - System.Globalization
+                                    - System.Text
+                                    - System.Text.Json
+                                    - System.Text.RegularExpressions
+                                  returnType: Int
+                                  arguments:
+                                    - name: ops
+                                      valuePath: $.body.ops
+                                      dataType: RecordArray
+                                    - name: sourcePdf
+                                      valuePath: $.docResults[0]
+                                      dataType: String
+                                  targetPath: $.photoRotate
+                                  code: |
+                                    // -1 = the edit keeps no photo; otherwise the clockwise turn 0, 90, 180 or 270.
+                                    Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                                    Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                                      if (e.ValueKind == JsonValueKind.Object)
+                                        foreach (var p in e.EnumerateObject())
+                                          if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                                      return default(JsonElement);
+                                    };
+                                    // null = absent; int.MinValue = present but not an integer
+                                    Func<JsonElement, int?> Int = e => {
+                                      int v; double dv;
+                                      if (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) return null;
+                                      if (e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out v)) return v;
+                                      if (e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out dv) && dv == Math.Floor(dv) && Math.Abs(dv) < 100000) return (int)dv;
+                                      if (e.ValueKind == JsonValueKind.String && int.TryParse(e.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) return v;
+                                      return int.MinValue;
+                                    };
+                                    Func<JsonElement, double> Num = e => {
+                                      double d;
+                                      if (e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out d)) return d;
+                                      if (e.ValueKind == JsonValueKind.String && double.TryParse(e.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out d)) return d;
+                                      return 0;
+                                    };
+                                    if (ops == null || ops.Length != 1 || string.IsNullOrEmpty(sourcePdf)) return -1;
+                                    var op = El(ops[0]);
+                                    if (Int(Prop(op, "sourceIndex")) != 0 || Int(Prop(op, "pageIndex")) != 0) return -1;
+                                    var crop = Prop(op, "crop");
+                                    if (crop.ValueKind == JsonValueKind.Object) { if (Num(Prop(crop, "width")) > 0 && Num(Prop(crop, "height")) > 0) return -1; }
+                                    else if (crop.ValueKind != JsonValueKind.Undefined && crop.ValueKind != JsonValueKind.Null) return -1;
+                                    var rot = Int(Prop(op, "rotate")) ?? 0;
+                                    if (rot == int.MinValue || rot % 90 != 0) return -1;
+                                    // The source PDF must have exactly one page: count the page objects (/Type /Page, not
+                                    // /Pages). A PDF whose page objects sit in compressed object streams shows none - then
+                                    // the page count is unknown and the photo is not carried (fail-safe).
+                                    byte[] pdf;
+                                    try { pdf = Convert.FromBase64String(sourcePdf); } catch (FormatException) { return -1; }
+                                    var pages = Regex.Matches(Encoding.Latin1.GetString(pdf), @"/Type\s*/Page(?![A-Za-z])").Count;
+                                    if (pages != 1) return -1;
+                                    return ((rot % 360) + 360) % 360;
+                                - type: If@1
+                                  description: AB#10318 - the edit keeps the photo
+                                  path: $.photoRotate
+                                  operator: GreaterEqualsThan
+                                  value: 0
+                                  valueType: Int64
+                                  transformations:
+                                    - type: GetFileSystemContent@1
+                                      description: AB#10318 - load the source's original photo
+                                      rtIdPath: $.firstDoc.Items[0].Attributes.OriginalImageFileRtId
+                                      targetPath: $.srcPhoto
+                                    - type: ExecuteCSharp@1
+                                      description: AB#10318 edited photo - the source photo with the turn as EXIF orientation
+                                      usings:
+                                        - System
+                                        - System.Collections.Generic
+                                        - System.Text.Json
+                                      returnType: String
+                                      arguments:
+                                        - name: photo
+                                          valuePath: $.srcPhoto
+                                          dataType: String
+                                        - name: rot
+                                          valuePath: $.photoRotate
+                                          dataType: Int
+                                      targetPath: $.photoEditJson
+                                      code: |
+                                        // Returns "" (no photo to keep) or {"data":<base64>,"length":n,"contentType":..,"rotate":r,"fileName":..}.
+                                        if (string.IsNullOrEmpty(photo) || rot < 0 || rot % 90 != 0) return "";
+                                        var turnBy = rot % 360;
+                                        byte[] b;
+                                        try { b = Convert.FromBase64String(photo); } catch (FormatException) { return ""; }
+                                        var isJpeg = b.Length > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF;
+                                        string type =
+                                          isJpeg ? "image/jpeg"
+                                          : b.Length > 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47 ? "image/png"
+                                          : b.Length > 12 && b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50 ? "image/webp"
+                                          : b.Length > 12 && b[4] == 0x66 && b[5] == 0x74 && b[6] == 0x79 && b[7] == 0x70 ? "image/heic"
+                                          : null;
+                                        if (type == null) return "";
+                                        Func<byte[], string> Result = bytes => JsonSerializer.Serialize(new Dictionary<string, object> {
+                                          { "data", Convert.ToBase64String(bytes) }, { "length", (long)bytes.Length }, { "contentType", type }, { "rotate", turnBy },
+                                          { "fileName", "Bearbeitet." + (isJpeg ? "jpg" : type.Substring(6)) } });
+                                        if (turnBy == 0) return Result(b);
+                                        if (!isJpeg) return "";
+                                        // --- EXIF orientation (1-8) of the stored photo, read from the first Exif APP1 segment.
+                                        Func<int, int, int> ReadOrientation = (tiff, len) => {
+                                          if (len < 8) return 1;
+                                          var le = b[tiff] == 0x49 && b[tiff + 1] == 0x49;
+                                          var be = b[tiff] == 0x4D && b[tiff + 1] == 0x4D;
+                                          if (!le && !be) return 1;
+                                          Func<int, int> U16 = q => le ? b[q] | (b[q + 1] << 8) : (b[q] << 8) | b[q + 1];
+                                          Func<int, long> U32 = q => le ? (long)(uint)(b[q] | (b[q + 1] << 8) | (b[q + 2] << 16) | (b[q + 3] << 24))
+                                                                        : (long)(uint)((b[q] << 24) | (b[q + 1] << 16) | (b[q + 2] << 8) | b[q + 3]);
+                                          var ifd = U32(tiff + 4);
+                                          if (ifd < 8 || ifd + 2 > len) return 1;
+                                          var count = U16(tiff + (int)ifd);
+                                          for (var i = 0; i < count; i++)
+                                          {
+                                            var entry = ifd + 2 + 12L * i;
+                                            if (entry + 12 > len) break;
+                                            var q = tiff + (int)entry;
+                                            if (U16(q) == 0x0112 && U16(q + 2) == 3) { var v = U16(q + 8); return v >= 1 && v <= 8 ? v : 1; }
+                                          }
+                                          return 1;
+                                        };
+                                        // Walk the marker segments up to the scan; every Exif APP1 is dropped and ONE minimal Exif APP1
+                                        // with the new orientation goes right after SOI (after a JFIF APP0 when that comes first).
+                                        var keep = new List<int[]>();
+                                        var orientation = 1; var haveOrientation = false; var pos = 2; var scanAt = -1;
+                                        while (pos + 4 <= b.Length)
+                                        {
+                                          if (b[pos] != 0xFF) return "";
+                                          var marker = b[pos + 1];
+                                          if (marker == 0xFF) { pos++; continue; }
+                                          if (marker == 0xDA) { scanAt = pos; break; }
+                                          if (marker == 0xD9 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) return "";
+                                          var segLen = (b[pos + 2] << 8) | b[pos + 3];
+                                          if (segLen < 2 || pos + 2 + segLen > b.Length) return "";
+                                          var exif = marker == 0xE1 && segLen >= 8 && b[pos + 4] == 0x45 && b[pos + 5] == 0x78 && b[pos + 6] == 0x69
+                                                     && b[pos + 7] == 0x66 && b[pos + 8] == 0 && b[pos + 9] == 0;
+                                          if (exif) { if (!haveOrientation) { orientation = ReadOrientation(pos + 10, segLen - 8); haveOrientation = true; } }
+                                          else keep.Add(new[] { pos, 2 + segLen, marker });
+                                          pos += 2 + segLen;
+                                        }
+                                        if (scanAt < 0) return "";
+                                        // Orientation = an optional horizontal mirror, then a clockwise turn; the edit adds its turn.
+                                        var mirrored = orientation == 2 || orientation == 4 || orientation == 5 || orientation == 7;
+                                        int[] turnOf = { 0, 0, 0, 180, 180, 270, 90, 90, 270 };
+                                        var turn = (turnOf[orientation] + turnBy) % 360;
+                                        var next = mirrored ? (turn == 0 ? 2 : turn == 90 ? 7 : turn == 180 ? 4 : 5)
+                                                            : (turn == 0 ? 1 : turn == 90 ? 6 : turn == 180 ? 3 : 8);
+                                        // "MM" TIFF, IFD0 with the one Orientation entry (SHORT, count 1), no next IFD: 34 bytes.
+                                        var app1 = new byte[] {
+                                          0xFF, 0xE1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+                                          0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+                                          0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, (byte)next, 0x00, 0x00,
+                                          0x00, 0x00, 0x00, 0x00 };
+                                        var output = new System.IO.MemoryStream(b.Length + app1.Length);
+                                        output.Write(b, 0, 2);
+                                        var k = 0;
+                                        if (keep.Count > 0 && keep[0][2] == 0xE0 && keep[0][0] == 2) { output.Write(b, keep[0][0], keep[0][1]); k = 1; }
+                                        output.Write(app1, 0, app1.Length);
+                                        for (; k < keep.Count; k++) output.Write(b, keep[k][0], keep[k][1]);
+                                        output.Write(b, scanAt, b.Length - scanAt);
+                                        return Result(output.ToArray());
+                                    - type: If@1
+                                      description: AB#10318 - the photo copy was made
+                                      path: $.photoEditJson
+                                      operator: NotEquals
+                                      value: ""
+                                      valueType: String
+                                      transformations:
+                                        - type: WriteJson@1
+                                          description: AB#10318 - the edited photo (data, length, content type, file name)
+                                          jsonStringPath: $.photoEditJson
+                                          targetPath: $.photoEdit
+                                        - type: CreateFileSystemUpdate@1
+                                          description: AB#10318 - store the edited upload's own photo
+                                          identity: ServiceAccount
+                                          targetPath: $.editedPhotoItem
+                                          path: $.photoEdit.data
+                                          generateRtId: true
+                                          fileNamePath: $.photoEdit.fileName
+                                          contentTypePath: $.photoEdit.contentType
+                                          contentLengthPath: $.photoEdit.length
+                                          rootFolderWellKnownName: "Documents"
+                        # AB#10531: the edited upload keeps the owner of its first source; a source without one (an old
+                        # upload) gives it the caller - never an ownerless upload. For an employee both are the caller
+                        # (the gate admitted only their own uploads).
+                        - type: SetPrimitiveValue@1
+                          description: AB#10531 - owner of the edited upload defaults to the verified caller
+                          targetPath: $.editedOwner
+                          valuePath: $.caller.subjectId
+                          valueType: String
+                        - type: If@1
+                          description: AB#10531 - the first source has an owner - the edited upload keeps it
+                          path: $.firstDoc.Items[0].Attributes.OwnerUserId
+                          operator: NotEquals
+                          valueType: String
+                          transformations:
+                            - type: SetPrimitiveValue@1
+                              targetPath: $.editedOwner
+                              valuePath: $.firstDoc.Items[0].Attributes.OwnerUserId
+                              valueType: String
+                        - type: CreateUpdateInfo@1
+                          description: Stage the edited document (NEW -> analysis)
+                          targetPath: $.updates._items
+                          targetValueKind: Array
+                          targetValueWriteMode: Append
+                          updateKind: Insert
+                          ckTypeId: Meshmakers.Accounting/UploadedDocument
+                          rtIdPath: $.editedUploadRtId
+                          generateRtId: true
+                          attributeUpdates:
+                            - attributeName: OriginalFileName
+                              attributeValueType: String
+                              valuePath: $.editedFileName
+                            - attributeName: FileRtId
+                              attributeValueType: String
+                              valuePath: $.fileSystemItem.RtId
+                            # AB#10318: the edited upload's own photo (absent when the edit keeps none, so the unmatched
+                            # valuePath skips the attribute and the analysis reads the PDF as before).
+                            - attributeName: OriginalImageFileRtId
+                              attributeValueType: String
+                              valuePath: $.editedPhotoItem.RtId
+                            - attributeName: FileHash
+                              attributeValueType: String
+                              valuePath: $.fileHash
+                            - attributeName: UploadedAt
+                              attributeValueType: DateTime
+                              valuePath: $.uploadedAt
+                            - attributeName: ProcessingState
+                              attributeValueType: Enum
+                              value: NEW
+                            - attributeName: SourceChannel
+                              attributeValueType: Enum
+                              valuePath: $.firstDoc.Items[0].Attributes.SourceChannel
+                            - attributeName: SourceSender
+                              attributeValueType: String
+                              valuePath: $.firstDoc.Items[0].Attributes.SourceSender
+                            - attributeName: SourceReceivedAt
+                              attributeValueType: DateTime
+                              valuePath: $.firstDoc.Items[0].Attributes.SourceReceivedAt
+                            - attributeName: OwnerUserId
+                              attributeValueType: String
+                              valuePath: $.editedOwner
+                        - type: CreateAssociationUpdate@1
+                          description: Link edited upload to its stored file
+                          targetPath: $.updates._assocItems
+                          targetValueKind: Array
+                          targetValueWriteMode: Append
+                          updateKind: Create
+                          originRtIdPath: $.updates._items[0].RtEntity.RtId
+                          originCkTypeIdPath: $.updates._items[0].RtEntity.CkTypeId
+                          targetRtIdPath: $.fileSystemItem.RtId
+                          targetCkTypeIdPath: $.fileSystemItem.CkTypeId
+                          associationRoleId: System/Related
+                        - type: ApplyChanges@2
+                          description: Persist the edited document + file link FIRST
+                          entityUpdatesPath: $.updates._items
+                          associationUpdatesPath: $.updates._assocItems
+                        # --- Now that the edited doc is safe, delete the sources ---
+                        # Files first (the gated list below), then the source uploads.
+                        # Only outside the retention lock: under it the originals stay.
+                        - type: If@1
+                          description: Not under the retention lock - delete the replaced sources
+                          path: $.keepOriginals
+                          operator: Equals
+                          value: false
+                          valueType: Boolean
+                          transformations:
+                            # AB#10531: ONE loop over exactly the files the write gate proved deletable ($.gateDeletable,
+                            # a subset of $.gateFiles = FileRtId and the AB#10102 OriginalImageFileRtId of the gated
+                            # uploads as stored before anything was written - never an id from the request; a file with
+                            # any other referrer is left as an orphan). Each delete runs AS THE CALLER, never as the
+                            # pipeline identity: a caller without FileManagement gets 4973 here, the loop collects the
+                            # error ($.fileDeleteErrors), the edit still succeeds and the file stays as an orphan (warning
+                            # below). One write per file, so one refused file never blocks another.
+                            # Files first, while the source uploads still exist; the uploads themselves go below.
+                            - type: ForEach@1
+                              description: AB#10531 - delete each gated source file as the caller (stored PDF and original photo)
+                              iterationPath: $.gateDeletable
+                              targetPath: $.fileDeletes
+                              maxDegreeOfParallelism: 1
+                              continueOnError: true
+                              errorsPath: $.fileDeleteErrors
+                              transformations:
+                                - type: CreateUpdateInfo@1
+                                  description: AB#10531 - delete the gated source file
+                                  targetPath: $.srcFileDel._items
+                                  targetValueKind: Array
+                                  targetValueWriteMode: Overwrite
+                                  updateKind: Delete
+                                  ckTypeId: System.Files/FileSystemItem
+                                  rtIdPath: $.key
+                                - type: ApplyChanges@2
+                                  description: AB#10531 - commit the source file deletion (as the caller)
+                                  entityUpdatesPath: $.srcFileDel._items
+                            - type: If@1
+                              description: AB#10531 - a source file could not be deleted as the caller - it stays as an orphan
+                              path: $.fileDeleteErrors[0].index
+                              operator: GreaterEqualsThan
+                              value: 0
+                              valueType: Int64
+                              transformations:
+                                - type: Logger@1
+                                  description: AB#10531 - warn about the orphan source files
+                                  message: Edit Document could not delete a replaced source file as the caller (no FileManagement?); the edit succeeded and the file stays as an orphan (AB#10531).
+                                  level: Warning
+                            - type: ForEach@1
+                              description: Delete each source UploadedDocument
+                              iterationPath: $.body.uploadRtIds
+                              targetPath: $.docDeletes
+                              mergePath: $.dd
+                              maxDegreeOfParallelism: 1
+                              transformations:
+                                - type: CreateUpdateInfo@1
+                                  description: Delete the source upload (single object into the merge path)
+                                  targetPath: $.dd
+                                  updateKind: Delete
+                                  ckTypeId: Meshmakers.Accounting/UploadedDocument
+                                  rtIdPath: $.key
+                            - type: ApplyChanges@2
+                              description: Delete the source UploadedDocuments
+                              entityUpdatesPath: $.docDeletes
+                        # --- Optionally delete the superseded AccountingDocuments ---
+                        # The re-analysis of the edited upload produces the corrected
+                        # document(s); the old ones (built from the wrong source, e.g. with
+                        # wrong amounts) are removed together with their category/fiscal-year
+                        # links. Their System/Related file link pointed at the source files
+                        # deleted above.
+                        - type: If@1
+                          description: Only when the caller passed superseded document rtIds
+                          path: $.body.deleteDocRtIds[0]
+                          operator: NotEquals
+                          valueType: String
+                          transformations:
+                            - type: If@1
+                              description: Not under the retention lock - delete the superseded documents
+                              path: $.keepOriginals
+                              operator: Equals
+                              value: false
+                              valueType: Boolean
+                              transformations:
+                                - type: ForEach@1
+                                  description: Delete each superseded AccountingDocument
+                                  iterationPath: $.body.deleteDocRtIds
+                                  targetPath: $.accDocDeletes
+                                  mergePath: $.ad
+                                  maxDegreeOfParallelism: 1
+                                  transformations:
+                                    - type: CreateUpdateInfo@1
+                                      description: Delete the superseded document (single object into the merge path)
+                                      targetPath: $.ad
+                                      updateKind: Delete
+                                      ckTypeId: Meshmakers.Accounting/AccountingDocument
+                                      rtIdPath: $.key
+                                - type: ApplyChanges@2
+                                  description: Delete the superseded AccountingDocuments
+                                  entityUpdatesPath: $.accDocDeletes
+                            # Under the retention lock (decision 2026-10-09): replace + keep - the
+                            # superseded documents stay, CANCELLED and flagged for clarification with
+                            # a note naming the edit, so nothing is lost before RetentionUntil. The
+                            # duplicate check skips CANCELLED documents, so the re-analysis of the
+                            # edited upload is not parked as a duplicate of its own predecessor.
+                            - type: If@1
+                              description: Under the retention lock - cancel the superseded documents instead
+                              path: $.keepOriginals
+                              operator: Equals
+                              value: true
+                              valueType: Boolean
+                              transformations:
+                                - type: ForEach@1
+                                  description: Cancel each superseded AccountingDocument
+                                  iterationPath: $.body.deleteDocRtIds
+                                  targetPath: $.accDocCancels
+                                  mergePath: $.ac
+                                  maxDegreeOfParallelism: 1
+                                  transformations:
+                                    - type: CreateUpdateInfo@1
+                                      description: Cancel the superseded document (single object into the merge path)
+                                      targetPath: $.ac
+                                      updateKind: Update
+                                      ckTypeId: Meshmakers.Accounting/AccountingDocument
+                                      rtIdPath: $.key
+                                      attributeUpdates:
+                                        - attributeName: DocumentState
+                                          attributeValueType: Enum
+                                          value: CANCELLED
+                                        - attributeName: InClarification
+                                          attributeValueType: Boolean
+                                          value: true
+                                        - attributeName: ClarificationNote
+                                          attributeValueType: String
+                                          value: "Replaced by an edited version in the page editor; kept cancelled under the retention lock (auto)"
+                                - type: ApplyChanges@2
+                                  description: Persist the cancellations
+                                  entityUpdatesPath: $.accDocCancels
+                        # --- Return the edited upload rtId to the HTTP caller ---
+                        # generateRtId does NOT write the generated id back to rtIdPath, so
+                        # copy it out of the staged update info (same place the association
+                        # update reads it from).
+                        - type: SetPrimitiveValue@1
+                          description: Expose the new upload's rtId for the response
+                          targetPath: $.editedUploadRtId
+                          valuePath: $.updates._items[0].RtEntity.RtId
+                          valueType: String
+                        - type: SetPipelineExecutionResult@1
+                          path: $.editedUploadRtId
+
+            # Terminal response shaping (top-level, always runs — also on the guard-skip
+            # path): rebuild the root with ONLY the edited rtId so the HTTP response never
+            # echoes the request headers (Authorization/Bearer), body or intermediate
+            # state. See feedback_fromhttprequest_response_echo_leak.
+            - type: Project@1
+              clear: true
+              fields:
+                - path: $.editedUploadRtId
+                  inclusion: true
+                # AB#10531: the gate's refusal (statusCode 403, one message).
+                - path: $.statusCode
+                  inclusion: true
+                - path: $._resultType
+                  inclusion: true
+                - path: $._errorMessage
+                  inclusion: true
+                - path: $.replacedUnderRetention
+                  inclusion: true
+                - path: $.lockedDocuments
+                  inclusion: true
