@@ -1,0 +1,644 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# Booking layer, milestone M2 (AB#5592, KARL+ C-03, Feature AB#5590): creditor and debtor master data per client.
+# Concept: docs/concepts/booking-layer.md section "Creditors". Both pipelines belong to the DataFlow "Booking Layer"
+# (aa..5591a0, booking-layer.yaml), so DeployDataFlow "Booking Layer" deploys them with the client activation.
+#
+# POST /suggestCreditors (AccountingManagement only)
+#   body { "dryRun": true|false (default false), "documentRtIds": [..] (optional, default every document) }
+#   Every document without a DocumentToCreditor edge (cancelled and recurring master documents excepted) is matched
+#   against the creditors of its partner kind (incoming = CREDITOR / vendor, outgoing = DEBTOR / customer):
+#   VAT id, then IBAN, then SupplierKey (the VatSupplierRule key, AB#7983). Two different VAT ids are never the same
+#   partner, whatever IBAN or name say. No match = a new PROPOSED creditor with a deterministic rtId (sha256 of kind +
+#   strongest key), so three documents of one vendor give one creditor and a second run plans nothing. When that rtId
+#   is already taken - by a creditor whose key a manager changed later - the next free one of hash(seed + "|2"), "|3"
+#   ... is used (AB#10028; summary.idCollisions), never an Insert of an existing rtId. A match on a REJECTED creditor
+#   links nothing and proposes nothing. dryRun writes nothing.
+#   An existing DocumentToCreditor edge is trusted only when the linked creditor is known, has the document's partner
+#   kind, no other VAT id and shares a key (VAT id, IBAN or SupplierKey) with the document (AB#10029: the engine guards
+#   the edge on the document side only, the platform fix is AB#10030); otherwise the document is reported as
+#   matchedBy "untrusted-link" (summary.untrustedLinks) and nothing is written for it.
+#   Response: { dryRun, plan: { summary, documents[] (first 200), creates[], links[] } }.
+# POST /confirmCreditor (AccountingManagement only)
+#   body { "creditorRtId", "action": "confirm"|"reject"|"update", "name", "iban", "creditorNumber",
+#          "defaultAccountNumber", "defaultTaxCode" } - blank fields keep the stored value; update keeps the status.
+#   Response: { plan: { found, ok, error, rtId, status, ... } }; unknown creditor or action -> 400.
+#
+# Both run as the writer service account (AB#7800) and pass every script argument through an explicit-null scratch
+# object (AB#8944). The planners are fixture-tested by scripts/booking_creditors_test.py through
+# scripts/extraction-check-harness (the nodes are located by their description). Post-install: DeployDataFlow
+# "Booking Layer".
+dependencies:
+  - Meshmakers.Accounting-[3.22.0,4.0)
+  - System.Communication-[4.5,5.0)
+entities:
+  - rtId: aa00000000000000005592a1
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # AB#7800: runs as the writer service account (AccountingManagement); it writes Creditor and DocumentToCreditor.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: aa00000000000000005591a0
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: Suggest Creditors
+      - id: System/Description
+        value: 'AB#5592: links documents to existing creditors/debtors (VAT id, IBAN, SupplierKey) and proposes new PROPOSED ones (POST /suggestCreditors, dryRun supported)'
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: |-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /suggestCreditors
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+          transformations:
+            - type: SetPrimitiveValue@1
+              description: Default mode writes
+              targetPath: $.dryRun
+              value: false
+              valueType: Boolean
+            - type: SelectByPath@1
+              description: Take the caller's dryRun flag when present
+              selectPath:
+                - path: $.body.dryRun
+                  targetPath: $.dryRun
+            - type: GetRtEntitiesByType@1
+              description: Accounting documents
+              ckTypeId: Meshmakers.Accounting/AccountingDocument
+              targetPath: $.scDocs
+              take: 20000
+            - type: If@1
+              description: Document count exceeds the load cap - never skip silently
+              path: $.scDocs.TotalCount
+              operator: GreaterThan
+              value: 20000
+              valueType: Int64
+              transformations:
+                - type: Logger@1
+                  message: Suggest Creditors cap exceeded - more than 20000 documents; documents beyond the cap are not considered this run (AB#5592).
+            - type: GetRtEntitiesByType@1
+              description: Existing creditors and debtors
+              ckTypeId: Meshmakers.Accounting/Creditor
+              targetPath: $.scCreditors
+              take: 20000
+            - type: If@1
+              description: Creditor count exceeds the load cap - never skip silently
+              path: $.scCreditors.TotalCount
+              operator: GreaterThan
+              value: 20000
+              valueType: Int64
+              transformations:
+                - type: Logger@1
+                  message: Suggest Creditors cap exceeded - more than 20000 creditors; the rtId and link checks see only the first 20000 this run (AB#10028, AB#10029).
+            - type: WriteJson@1
+              description: Script arguments start as explicit null (AB#8944)
+              targetPath: $.scArg
+              jsonString: '{"docs":null,"edges":null,"creditors":null,"docIds":null}'
+            - type: If@1
+              description: At least one document - load its creditor edges
+              path: $.scDocs.TotalCount
+              operator: GreaterThan
+              value: 0
+              valueType: Int64
+              transformations:
+                - type: GetAssociationTargets@1
+                  description: Creditor per document (declared on the document, OUTBOUND)
+                  originRtIdPath: $.scDocs.Items[*].RtId
+                  originCkTypeId: Meshmakers.Accounting/AccountingDocument
+                  targetCkTypeId: Meshmakers.Accounting/Creditor
+                  associationRoleId: Meshmakers.Accounting/DocumentToCreditor
+                  graphDirection: Outbound
+                  targetPath: $.scEdges
+            - type: SelectByPath@1
+              description: Copy the loaded data that is present (missing or null stays null, AB#8944)
+              selectPath:
+                - path: $.scDocs.Items
+                  targetPath: $.scArg.docs
+                - path: $.scEdges
+                  targetPath: $.scArg.edges
+                - path: $.scCreditors.Items
+                  targetPath: $.scArg.creditors
+                - path: $.body.documentRtIds
+                  targetPath: $.scArg.docIds
+            # AB#5592: tested by scripts/booking_creditors_test.py through scripts/extraction-check-harness.
+            - type: ExecuteCSharp@1
+              description: AB#5592 plan suggest creditors
+              timeoutMs: 60000
+              usings:
+                - System
+                - System.Linq
+                - System.Text
+                - System.Text.Json
+                - System.Text.RegularExpressions
+                - System.Collections.Generic
+                - System.Security.Cryptography
+              returnType: String
+              arguments:
+                - name: docs
+                  valuePath: $.scArg.docs
+                  dataType: RecordArray
+                - name: edges
+                  valuePath: $.scArg.edges
+                  dataType: RecordArray
+                - name: creditors
+                  valuePath: $.scArg.creditors
+                  dataType: RecordArray
+                - name: docIds
+                  valuePath: $.scArg.docIds
+                  dataType: StringArray
+              targetPath: $.planJson
+              code: |
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e =>
+                  e.ValueKind == JsonValueKind.String ? e.GetString()
+                  : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null
+                  : e.ToString();
+                Func<JsonElement, string[], string> EnumName = (e, names) => {
+                  var s = (Str(e) ?? "").Trim();
+                  if (s == "") return null;
+                  int k;
+                  if (int.TryParse(s, out k)) return k >= 0 && k < names.Length ? names[k] : null;
+                  return names.FirstOrDefault(n => string.Equals(n, s, StringComparison.OrdinalIgnoreCase));
+                };
+                Func<object[], List<JsonElement>> Rows = a =>
+                  (a ?? new object[0]).Select(El).Where(x => x.ValueKind == JsonValueKind.Object).ToList();
+                Func<JsonElement, string, JsonElement> At = (e, n) => Prop(Prop(e, "Attributes"), n);
+                // The same keys as Derive VAT Treatment (AB#7983): VAT id = letters and digits upper case; SupplierKey =
+                // display name lower case, whitespace runs collapsed, trimmed. IBAN like the VAT id.
+                Func<string, string> Norm = s => new string((s ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+                Func<string, string> SupKey = s => Regex.Replace((s ?? "").ToLowerInvariant(), @"\s+", " ").Trim();
+                Func<string, string> Id = s => {
+                  using (var h = SHA256.Create())
+                    return string.Concat(h.ComputeHash(Encoding.UTF8.GetBytes(s)).Take(12).Select(b => b.ToString("x2")));
+                };
+
+                var kinds = new[] { "CREDITOR", "DEBTOR" };
+                var statuses = new[] { "PROPOSED", "CONFIRMED", "REJECTED" };
+                var wanted = docIds == null || docIds.Length == 0 ? null : new HashSet<string>(docIds);
+                // Linked creditor rtIds per document. An edge is data, not proof (AB#10029): the engine guards association writes
+                // on the document side only, so a link is trusted below only when the creditor shares a key with the document.
+                var linked = new Dictionary<string, List<string>>();
+                foreach (var g in Rows(edges)) {
+                  var items = Prop(g, "Items"); var origin = Str(Prop(g, "OriginRtId"));
+                  if (origin == null || items.ValueKind != JsonValueKind.Array) continue;
+                  foreach (var it in items.EnumerateArray()) {
+                    List<string> l; if (!linked.TryGetValue(origin, out l)) linked[origin] = l = new List<string>();
+                    l.Add(Str(Prop(it, "RtId")) ?? "");
+                  }
+                }
+
+                // Known partners: id, kind, status, vat, iban, key (existing first, new ones appended during the run).
+                var known = new List<string[]>();
+                foreach (var c in Rows(creditors).OrderBy(x => Str(Prop(x, "RtId")), StringComparer.Ordinal))
+                  known.Add(new[] {
+                    Str(Prop(c, "RtId")), EnumName(At(c, "PartnerKind"), kinds) ?? "CREDITOR",
+                    EnumName(At(c, "Status"), statuses) ?? "PROPOSED",
+                    Norm(Str(At(c, "VatId"))), Norm(Str(At(c, "Iban"))), SupKey(Str(At(c, "SupplierKey"))) });
+                // Existing creditors by rtId (the link check) and every rtId in use (AB#10028: a creditor whose key changed still
+                // holds the rtId computed from its old key; a new partner with that old key must not insert it again).
+                var byId = new Dictionary<string, string[]>();
+                foreach (var k in known) if (k[0] != null) byId[k[0]] = k;
+                var ids = new HashSet<string>(byId.Keys);
+                // AB#10029: a linked creditor is trusted only with the document's partner kind, no VAT-id conflict and a shared key.
+                Func<string[], string, string, string, string, bool> Shares = (k, kind, vat, iban, key) =>
+                  k[1] == kind && !(vat != "" && k[3] != "" && k[3] != vat)
+                  && ((vat != "" && k[3] == vat) || (iban != "" && k[4] == iban) || (key != "" && k[5] == key));
+                // A candidate is excluded when both sides carry a VAT id and they differ (same rule as AB#7983).
+                Func<string, string, string, string, Tuple<string[], string>> Find = (kind, vat, iban, key) => {
+                  var pool = known.Where(k => k[1] == kind && !(vat != "" && k[3] != "" && k[3] != vat)).ToList();
+                  var hit = vat == "" ? null : pool.FirstOrDefault(k => k[3] == vat);
+                  if (hit != null) return Tuple.Create(hit, "vat");
+                  hit = iban == "" ? null : pool.FirstOrDefault(k => k[4] == iban);
+                  if (hit != null) return Tuple.Create(hit, "iban");
+                  hit = key == "" ? null : pool.FirstOrDefault(k => k[5] == key);
+                  return hit == null ? null : Tuple.Create(hit, "key");
+                };
+
+                var creates = new List<object>(); var links = new List<object>(); var listed = new List<object>();
+                int total = 0, skipped = 0, already = 0, toExisting = 0, unidentifiable = 0, rejected = 0, untrusted = 0, collisions = 0;
+                foreach (var d in Rows(docs).OrderBy(x => Str(Prop(x, "RtId")), StringComparer.Ordinal)) {
+                  var docId = Str(Prop(d, "RtId")); if (docId == null) continue;
+                  if (wanted != null && !wanted.Contains(docId)) continue;
+                  total++;
+                  var state = EnumName(At(d, "DocumentState"), new[] { "OPEN", "PAID", "PARTIALLYPAID", "CANCELLED", "RECURRING" });
+                  if (state == "CANCELLED" || state == "RECURRING") { skipped++; continue; }
+                  var outgoing = EnumName(At(d, "DocumentType"), new[] { "INCOMING", "OUTGOING" }) == "OUTGOING";
+                  var kind = outgoing ? "DEBTOR" : "CREDITOR";
+                  var pa = Prop(At(d, outgoing ? "Customer" : "Vendor"), "Attributes");
+                  var company = (Str(Prop(pa, "CompanyName")) ?? "").Trim();
+                  var name = company != "" ? company
+                    : string.Join(" ", new[] { Str(Prop(pa, "FirstName")) ?? "", Str(Prop(pa, "LastName")) ?? "" }.Where(x => x.Trim() != "")).Trim();
+                  var vat = Norm(Str(Prop(pa, "TaxIdentificationNumber")));
+                  var iban = Norm(Str(Prop(pa, "IBAN")));
+                  var key = SupKey(name);
+                  List<string> targets;
+                  if (linked.TryGetValue(docId, out targets)) {
+                    // Already linked: kept only when every linked creditor is known and shares a key; otherwise the document is
+                    // flagged and nothing is written for it (one creditor per document; a manager resolves it).
+                    var bad = targets.FirstOrDefault(t => { string[] k; return !byId.TryGetValue(t, out k) || !Shares(k, kind, vat, iban, key); });
+                    if (bad == null) { already++; continue; }
+                    untrusted++;
+                    if (listed.Count < 200) listed.Add(new { docId = docId, creditorRtId = (string)null, linkedCreditorRtId = bad, matchedBy = "untrusted-link", kind = kind, name = name });
+                    continue;
+                  }
+                  if (vat == "" && iban == "" && key == "") { unidentifiable++; continue; }
+                  var hit = Find(kind, vat, iban, key);
+                  if (hit != null) {
+                    if (hit.Item1[2] == "REJECTED") { rejected++; continue; }
+                    toExisting++;
+                    links.Add(new { docId = docId, creditorId = hit.Item1[0] });
+                    if (listed.Count < 200) listed.Add(new { docId = docId, creditorRtId = hit.Item1[0], matchedBy = hit.Item2, kind = kind, name = name });
+                    continue;
+                  }
+                  var seed = kind + "|" + (vat != "" ? "vat:" + vat : iban != "" ? "iban:" + iban : "key:" + key);
+                  var newId = Id(seed);
+                  if (ids.Contains(newId)) collisions++;
+                  for (var n = 2; ids.Contains(newId); n++) newId = Id(seed + "|" + n);
+                  ids.Add(newId);
+                  creates.Add(new { rtId = newId, name = name != "" ? name : (vat != "" ? vat : iban), supplierKey = key,
+                                    vatId = vat == "" ? null : vat, iban = iban == "" ? null : iban,
+                                    partnerKind = kind == "DEBTOR" ? 1 : 0, status = 0 });
+                  known.Add(new[] { newId, kind, "PROPOSED", vat, iban, key });
+                  links.Add(new { docId = docId, creditorId = newId });
+                  if (listed.Count < 200) listed.Add(new { docId = docId, creditorRtId = newId, matchedBy = "new", kind = kind, name = name });
+                }
+                return JsonSerializer.Serialize(new {
+                  summary = new { documents = total, skipped = skipped, alreadyLinked = already, linkedToExisting = toExisting,
+                                  newCreditors = creates.Count, unidentifiable = unidentifiable, rejectedPartner = rejected,
+                                  untrustedLinks = untrusted, idCollisions = collisions, linkCount = links.Count },
+                  documents = listed, creates = creates, links = links });
+            - type: WriteJson@1
+              description: Parse the plan
+              targetPath: $.plan
+              jsonStringPath: $.planJson
+            - type: Project@1
+              description: Release the loads before the writes
+              clear: true
+              fields:
+                - path: $.dryRun
+                  inclusion: true
+                - path: $.plan
+                  inclusion: true
+            - type: If@1
+              description: Not a dry run - write the plan
+              path: $.dryRun
+              operator: NotEquals
+              value: true
+              valueType: Boolean
+              transformations:
+                - type: If@1
+                  description: New creditors to create
+                  path: $.plan.summary.newCreditors
+                  operator: GreaterThan
+                  value: 0
+                  valueType: Int64
+                  transformations:
+                    - type: ForEach@1
+                      description: One PROPOSED creditor per new partner
+                      path: $.plan.creates
+                      iterationPath: $.plan.creates
+                      targetPath: $.scNew
+                      mergePath: $.u
+                      maxDegreeOfParallelism: 1
+                      transformations:
+                        - type: CreateUpdateInfo@1
+                          description: PROPOSED creditor suggested from a document
+                          targetPath: $.u
+                          updateKind: Insert
+                          ckTypeId: Meshmakers.Accounting/Creditor
+                          rtIdPath: $.key.rtId
+                          attributeUpdates:
+                            - attributeName: Name
+                              attributeValueType: String
+                              valuePath: $.key.name
+                            - attributeName: SupplierKey
+                              attributeValueType: String
+                              valuePath: $.key.supplierKey
+                            - attributeName: VatId
+                              attributeValueType: String
+                              valuePath: $.key.vatId
+                            - attributeName: Iban
+                              attributeValueType: String
+                              valuePath: $.key.iban
+                            - attributeName: PartnerKind
+                              attributeValueType: Enum
+                              valuePath: $.key.partnerKind
+                            - attributeName: Status
+                              attributeValueType: Enum
+                              valuePath: $.key.status
+                    - type: ApplyChanges@2
+                      description: Persist the suggested creditors
+                      entityUpdatesPath: $.scNew
+                - type: If@1
+                  description: Documents to link
+                  path: $.plan.summary.linkCount
+                  operator: GreaterThan
+                  value: 0
+                  valueType: Int64
+                  transformations:
+                    - type: ForEach@1
+                      description: One DocumentToCreditor edge per document
+                      path: $.plan.links
+                      iterationPath: $.plan.links
+                      targetPath: $.scLinks
+                      mergePath: $.u
+                      maxDegreeOfParallelism: 1
+                      transformations:
+                        - type: CreateAssociationUpdate@1
+                          description: Document -> creditor
+                          targetPath: $.u
+                          updateKind: Create
+                          originRtIdPath: $.key.docId
+                          originCkTypeId: Meshmakers.Accounting/AccountingDocument
+                          targetRtIdPath: $.key.creditorId
+                          targetCkTypeId: Meshmakers.Accounting/Creditor
+                          associationRoleId: Meshmakers.Accounting/DocumentToCreditor
+                    - type: ApplyChanges@2
+                      description: Persist the links
+                      associationUpdatesPath: $.scLinks
+            - type: Project@1
+              description: Keep the mode and the plan only (the HTTP response is the data context)
+              clear: true
+              fields:
+                - path: $.dryRun
+                  inclusion: true
+                - path: $.plan.summary
+                  inclusion: true
+                - path: $.plan.documents
+                  inclusion: true
+            - type: SetPipelineExecutionResult@1
+              description: Persist the result as OutputData
+              path: $
+  - rtId: aa00000000000000005592a2
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # AB#7800: runs as the writer service account; it writes Creditor.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: aa00000000000000005591a0
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: Confirm Creditor
+      - id: System/Description
+        value: 'AB#5592: confirms, rejects or completes a creditor/debtor (POST /confirmCreditor)'
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: |-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /confirmCreditor
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+          transformations:
+            - type: WriteJson@1
+              description: Script arguments start as explicit null (AB#8944)
+              targetPath: $.cfArg
+              jsonString: '{"creditor":null,"action":null,"name":null,"iban":null,"creditorNumber":null,"defaultAccountNumber":null,"defaultTaxCode":null,"ledgerAccounts":null,"taxCodes":null}'
+            - type: If@1
+              description: Only a well-formed rtId is looked up
+              path: $.body.creditorRtId
+              operator: RegexMatch
+              value: '^[0-9a-f]{24}$'
+              valueType: String
+              transformations:
+                - type: SetPrimitiveValue@1
+                  description: Creditor rtId as a single-element array
+                  targetPath: $.cfIds
+                  valuePath: $.body.creditorRtId
+                  valueType: String
+                  targetValueKind: Array
+                - type: GetRtEntitiesById@1
+                  description: Load the creditor
+                  ckTypeId: Meshmakers.Accounting/Creditor
+                  rtIdsPath: $.cfIds
+                  targetPath: $.cfCred
+            # AB#5593: a default account or tax code must be imported (POST /importChartOfAccounts).
+            - type: GetRtEntitiesByType@1
+              description: Imported ledger accounts (AB#5593)
+              ckTypeId: Meshmakers.Accounting/LedgerAccount
+              targetPath: $.cfAccounts
+              take: 20000
+            - type: GetRtEntitiesByType@1
+              description: Imported tax codes (AB#5593)
+              ckTypeId: Meshmakers.Accounting/TaxCode
+              targetPath: $.cfTaxCodes
+              take: 20000
+            - type: SelectByPath@1
+              description: Copy what is present (missing or null stays null, AB#8944)
+              selectPath:
+                - path: $.cfCred.Items
+                  targetPath: $.cfArg.creditor
+                - path: $.body.action
+                  targetPath: $.cfArg.action
+                - path: $.body.name
+                  targetPath: $.cfArg.name
+                - path: $.body.iban
+                  targetPath: $.cfArg.iban
+                - path: $.body.creditorNumber
+                  targetPath: $.cfArg.creditorNumber
+                - path: $.body.defaultAccountNumber
+                  targetPath: $.cfArg.defaultAccountNumber
+                - path: $.body.defaultTaxCode
+                  targetPath: $.cfArg.defaultTaxCode
+                - path: $.cfAccounts.Items
+                  targetPath: $.cfArg.ledgerAccounts
+                - path: $.cfTaxCodes.Items
+                  targetPath: $.cfArg.taxCodes
+            # AB#5592: tested by scripts/booking_creditors_test.py through scripts/extraction-check-harness.
+            - type: ExecuteCSharp@1
+              description: AB#5592 plan confirm creditor
+              timeoutMs: 30000
+              usings:
+                - System
+                - System.Linq
+                - System.Text.Json
+                - System.Collections.Generic
+              returnType: String
+              arguments:
+                - name: creditor
+                  valuePath: $.cfArg.creditor
+                  dataType: RecordArray
+                - name: action
+                  valuePath: $.cfArg.action
+                  dataType: String
+                - name: newName
+                  valuePath: $.cfArg.name
+                  dataType: String
+                - name: newIban
+                  valuePath: $.cfArg.iban
+                  dataType: String
+                - name: creditorNumber
+                  valuePath: $.cfArg.creditorNumber
+                  dataType: String
+                - name: defaultAccount
+                  valuePath: $.cfArg.defaultAccountNumber
+                  dataType: String
+                - name: defaultTaxCode
+                  valuePath: $.cfArg.defaultTaxCode
+                  dataType: String
+                - name: ledgerAccounts
+                  valuePath: $.cfArg.ledgerAccounts
+                  dataType: RecordArray
+                - name: taxCodes
+                  valuePath: $.cfArg.taxCodes
+                  dataType: RecordArray
+              targetPath: $.cfPlanJson
+              code: |
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e =>
+                  e.ValueKind == JsonValueKind.String ? e.GetString()
+                  : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null
+                  : e.ToString();
+                Func<JsonElement, string, string> A = (e, n) => Str(Prop(Prop(e, "Attributes"), n));
+                var statuses = new[] { "PROPOSED", "CONFIRMED", "REJECTED" };
+                var c = (creditor ?? new object[0]).Select(El).FirstOrDefault(x => x.ValueKind == JsonValueKind.Object);
+                if (c.ValueKind != JsonValueKind.Object)
+                  return JsonSerializer.Serialize(new { found = false, ok = false, error = "Creditor not found." });
+                var act = (action ?? "").Trim().ToLowerInvariant();
+                if (act != "confirm" && act != "reject" && act != "update")
+                  return JsonSerializer.Serialize(new { found = true, ok = false, error = "action must be confirm, reject or update." });
+                // Stored status as its key; unknown = PROPOSED.
+                var stored = (A(c, "Status") ?? "").Trim(); int sk;
+                var current = int.TryParse(stored, out sk) ? sk : Math.Max(0, Array.FindIndex(statuses, s => string.Equals(s, stored, StringComparison.OrdinalIgnoreCase)));
+                Func<string, string, string> Pick = (given, existing) => string.IsNullOrWhiteSpace(given) ? (existing ?? "") : given.Trim();
+                var iban = string.IsNullOrWhiteSpace(newIban) ? (A(c, "Iban") ?? "")
+                  : new string(newIban.ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+                var account = Pick(defaultAccount, A(c, "DefaultAccountNumber"));
+                var taxCode = Pick(defaultTaxCode, A(c, "DefaultTaxCode"));
+                // AB#5593: a confirmed or completed creditor may only name an IMPORTED account and tax code, and the tax
+                // code must have the partner's direction (CREDITOR = INCOMING, DEBTOR = OUTGOING). Rejecting stays
+                // possible whatever the stored defaults say.
+                if (act != "reject") {
+                  Func<JsonElement, string, string> T = (e, n) => (A(e, n) ?? "").Trim();
+                  var accs = (ledgerAccounts ?? new object[0]).Select(El).Where(x => x.ValueKind == JsonValueKind.Object);
+                  if (account != "" && !accs.Any(e => T(e, "AccountNumber") == account))
+                    return JsonSerializer.Serialize(new { found = true, ok = false, error = "Account " + account + " is not in the imported chart of accounts." });
+                  if (taxCode != "") {
+                    var tc = (taxCodes ?? new object[0]).Select(El).Where(x => x.ValueKind == JsonValueKind.Object)
+                      .FirstOrDefault(e => T(e, "Code") == taxCode);
+                    if (tc.ValueKind != JsonValueKind.Object)
+                      return JsonSerializer.Serialize(new { found = true, ok = false, error = "Tax code " + taxCode + " is not imported." });
+                    var dir = T(tc, "Direction").ToUpperInvariant();
+                    var outgoing = dir == "1" || dir == "OUTGOING";
+                    var pk = (A(c, "PartnerKind") ?? "").Trim().ToUpperInvariant();
+                    var debtor = pk == "1" || pk == "DEBTOR";
+                    if (outgoing != debtor)
+                      return JsonSerializer.Serialize(new { found = true, ok = false, error = "Tax code " + taxCode + " is " + (outgoing ? "an OUTGOING" : "an INCOMING") + " code; a " + (debtor ? "debtor needs an OUTGOING" : "creditor needs an INCOMING") + " code." });
+                  }
+                }
+                return JsonSerializer.Serialize(new {
+                  found = true, ok = true, error = (string)null, action = act, rtId = Str(Prop(c, "RtId")),
+                  name = Pick(newName, A(c, "Name")), iban = iban,
+                  creditorNumber = Pick(creditorNumber, A(c, "CreditorNumber")),
+                  defaultAccountNumber = account,
+                  defaultTaxCode = taxCode,
+                  status = act == "confirm" ? 1 : act == "reject" ? 2 : current });
+            - type: WriteJson@1
+              description: Parse the plan
+              targetPath: $.plan
+              jsonStringPath: $.cfPlanJson
+            - type: If@1
+              description: Valid request - write the creditor
+              path: $.plan.ok
+              operator: Equals
+              value: true
+              valueType: Boolean
+              transformations:
+                - type: CreateUpdateInfo@1
+                  description: Status and completed master data
+                  targetPath: $.cfUpd
+                  targetValueKind: Array
+                  targetValueWriteMode: Overwrite
+                  updateKind: Update
+                  ckTypeId: Meshmakers.Accounting/Creditor
+                  rtIdPath: $.plan.rtId
+                  attributeUpdates:
+                    - attributeName: Name
+                      attributeValueType: String
+                      valuePath: $.plan.name
+                    - attributeName: Iban
+                      attributeValueType: String
+                      valuePath: $.plan.iban
+                    - attributeName: CreditorNumber
+                      attributeValueType: String
+                      valuePath: $.plan.creditorNumber
+                    - attributeName: DefaultAccountNumber
+                      attributeValueType: String
+                      valuePath: $.plan.defaultAccountNumber
+                    - attributeName: DefaultTaxCode
+                      attributeValueType: String
+                      valuePath: $.plan.defaultTaxCode
+                    - attributeName: Status
+                      attributeValueType: Enum
+                      valuePath: $.plan.status
+                - type: ApplyChanges@2
+                  description: Persist the creditor
+                  entityUpdatesPath: $.cfUpd
+            - type: If@1
+              description: Invalid request - 400 with the reason
+              path: $.plan.ok
+              operator: NotEquals
+              value: true
+              valueType: Boolean
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.statusCode
+                  value: 400
+                  valueType: Int
+                - type: SetPrimitiveValue@1
+                  targetPath: $._resultType
+                  value: "error"
+                  valueType: String
+                - type: SelectByPath@1
+                  selectPath:
+                    - path: $.plan.error
+                      targetPath: $._errorMessage
+            - type: Project@1
+              description: Keep the outcome only
+              clear: true
+              fields:
+                - path: $.plan
+                  inclusion: true
+                - path: $.statusCode
+                  inclusion: true
+                - path: $._resultType
+                  inclusion: true
+                - path: $._errorMessage
+                  inclusion: true
+            - type: SetPipelineExecutionResult@1
+              description: Persist the result as OutputData
+              path: $.plan
