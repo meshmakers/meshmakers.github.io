@@ -1,0 +1,15 @@
+{
+  "version": "1.0",
+  "blueprintId": "System.Ai.AgentEvals",
+  "majorVersion": 1,
+  "latestVersion": "1.0.0",
+  "description": "Eval results of any agent system on a MeshBoard (AB#10203): pass rate per group and iteration, so a change between\ntwo iterations of the agent system shows as better or worse. Any agent system, not only the octo-claude-pm plugins,\npublishes its eval results as System.Ai/AgentEvalResult rows with the import script octo-ai-services\ntools/eval-import/octo_eval_import.py, through the agent-quality channel of the AI service (a client-credentials\nclient on AgentQuality:WriterClientIds); the script also writes one System.Ai/AgentQualityMetric row with MetricKey\nevals.passRate per group and iteration (sum of Passed / sum of Runs). This blueprint seeds the board and the queries\nthat read them. It writes no data itself.\n\nMapping: eval case = ScenarioId, iteration = ReleaseVersion, group = AgentType, score = Runs / Passed,\ntimestamp = RunAt (docs/eval-import.md). No AgentDefinitionRelease is needed (ForRelease is ZeroOrOne).\n\nSeeds:\n- MeshBoard \u0022Agent evals\u0022 (rtWellKnownName agent-evals): how to read it, the pass rate per group with one bar per\n  iteration, the pass rate table (group, iteration, pass rate, passed, runs) and every eval case result.\n- Two runtime queries (System/SimpleRtQuery): agent-evals-pass-rate over AgentQualityMetric and agent-evals-results\n  over AgentEvalResult.\n\nIt seeds no client, role, pipeline, configuration or secret. Not service-managed: a tenant gets it only with\nInstallBlueprint (System.Ai must already be on the tenant, e.g. through System.Ai.Starter), and UninstallBlueprint\nremoves the board and the queries again.\n",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "directoryPath": "blueprints/v1/s/System.Ai.AgentEvals/1/System.Ai.AgentEvals-1.0.0",
+      "publishedAt": "2026-12-07T08:49:15.2551504Z"
+    }
+  ],
+  "updatedAt": "2026-12-07T08:49:15.2556609Z"
+}
