@@ -1,0 +1,85 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - System.Ai-[4.19,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  # Every AgentQualityMetric row by group and iteration; the widgets keep the rows with MetricKey evals.passRate.
+  - rtId: 6a2d10203000000000000001
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-evals-pass-rate'
+    - id: System/Description
+      value: 'Pass rate per group and iteration: AgentQualityMetric rows, by group and iteration; the widgets keep MetricKey evals.passRate.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentQualityMetric'
+    - id: System/Query.Columns
+      value:
+      - agentType
+      - releaseVersion
+      - metricKey
+      - dimension
+      - value
+      - count
+      - n
+      - periodStart
+      - periodEnd
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'agentType'
+        - id: System/SortOrder
+          value: 1
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'releaseVersion'
+        - id: System/SortOrder
+          value: 1
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  # Every eval case result, newest run first.
+  - rtId: 6a2d10203000000000000002
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'agent-evals-results'
+    - id: System/Description
+      value: 'Every eval case result (AgentEvalResult), newest run first.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/AgentEvalResult'
+    - id: System/Query.Columns
+      value:
+      - releaseVersion
+      - agentType
+      - scenarioId
+      - model
+      - runAt
+      - runs
+      - passed
+      - costUsd
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'runAt'
+        - id: System/SortOrder
+          value: 2
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'scenarioId'
+        - id: System/SortOrder
+          value: 1
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
