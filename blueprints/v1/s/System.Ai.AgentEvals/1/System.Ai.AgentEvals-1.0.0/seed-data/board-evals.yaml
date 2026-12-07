@@ -1,0 +1,139 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - System.Ai-[4.19,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  - rtId: 6a2d10203000000000000010
+    ckTypeId: System.UI/Dashboard
+    rtWellKnownName: agent-evals
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'Agent evals'
+    - id: System/Description
+      value: |-
+        Pass rate of the eval cases per group and iteration of an agent system, and every eval case result.
+        ---MESHBOARD_VARIABLES---
+        {"timeZoneMode":"utc"}
+    - id: System.UI/Dashboard.Columns
+      value: 6
+    - id: System.UI/Dashboard.RowHeight
+      value: 200
+    - id: System.UI/Dashboard.Gap
+      value: 16
+
+  - rtId: 6a2d10203000000000000020
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a2d10203000000000000010
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'How to read this board'
+    - id: System.UI/DashboardWidget.Type
+      value: 'markdown'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 2
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'static'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: ''
+    - id: System.UI/DashboardWidget.Config
+      value: '{"content":"**Did a change make the agent system better or worse?** Each group (an agent, a team or any set of eval cases) has one bar per iteration (a version of the agent system). A higher bar is better.\n\n**Pass rate** = passed runs / all runs of the eval cases of that group and iteration. The import script writes it with the eval results; the board does not compute it.\n\n**Mapping:** eval case = Scenario, iteration = Iteration, group = Group, score = Passed / Runs, time = Run at.\n\n**A higher pass rate is no proof that a change is harmless:** look at the cases that failed.","padding":"12px"}'
+
+  - rtId: 6a2d10203000000000000021
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a2d10203000000000000010
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Pass rate per group and iteration'
+    - id: System.UI/DashboardWidget.Type
+      value: 'barChart'
+    - id: System.UI/DashboardWidget.Col
+      value: 3
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 4
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a2d10203000000000000001'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"chartType":"column","categoryField":"agentType","series":[],"seriesGroupField":"releaseVersion","valueField":"value","valueScale":100,"showDataLabels":true,"dataLabelSuffix":" %","showLegend":true,"legendPosition":"bottom","filters":[{"attributePath":"metricKey","operator":"EQUALS","comparisonValue":"evals.passRate"}],"queryName":"agent-evals-pass-rate","queryRtId":"6a2d10203000000000000001","queryFamily":"runtime"}'
+
+  - rtId: 6a2d10203000000000000022
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a2d10203000000000000010
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Pass rate table'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 3
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a2d10203000000000000001'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"agentType","title":"Group"},{"field":"releaseVersion","title":"Iteration"},{"field":"value","title":"Pass rate (0-1)","dataType":"numeric","format":"1.2-3"},{"field":"count","title":"Passed","dataType":"numeric"},{"field":"n","title":"Runs","dataType":"numeric"}],"filters":[{"attributePath":"metricKey","operator":"EQUALS","comparisonValue":"evals.passRate"}],"pageSize":20,"sortable":true,"queryName":"agent-evals-pass-rate","queryRtId":"6a2d10203000000000000001","queryFamily":"runtime"}'
+
+  - rtId: 6a2d10203000000000000023
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a2d10203000000000000010
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Eval case results'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 5
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 3
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a2d10203000000000000002'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"agentType","title":"Group"},{"field":"releaseVersion","title":"Iteration"},{"field":"scenarioId","title":"Scenario"},{"field":"model","title":"Model"},{"field":"runAt","title":"Run at","dataType":"date"},{"field":"passed","title":"Passed","dataType":"numeric"},{"field":"runs","title":"Runs","dataType":"numeric"},{"field":"costUsd","title":"Cost (USD)","dataType":"numeric","format":"1.2-2"}],"filters":[],"pageSize":25,"sortable":true,"queryName":"agent-evals-results","queryRtId":"6a2d10203000000000000002","queryFamily":"runtime"}'
