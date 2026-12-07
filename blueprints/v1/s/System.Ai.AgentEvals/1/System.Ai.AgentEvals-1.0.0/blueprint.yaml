@@ -1,0 +1,34 @@
+$schema: https://schemas.meshmakers.cloud/blueprint-meta.schema.json
+blueprintId: System.Ai.AgentEvals-1.0.0
+description: |
+  Eval results of any agent system on a MeshBoard (AB#10203): pass rate per group and iteration, so a change between
+  two iterations of the agent system shows as better or worse. Any agent system, not only the octo-claude-pm plugins,
+  publishes its eval results as System.Ai/AgentEvalResult rows with the import script octo-ai-services
+  tools/eval-import/octo_eval_import.py, through the agent-quality channel of the AI service (a client-credentials
+  client on AgentQuality:WriterClientIds); the script also writes one System.Ai/AgentQualityMetric row with MetricKey
+  evals.passRate per group and iteration (sum of Passed / sum of Runs). This blueprint seeds the board and the queries
+  that read them. It writes no data itself.
+
+  Mapping: eval case = ScenarioId, iteration = ReleaseVersion, group = AgentType, score = Runs / Passed,
+  timestamp = RunAt (docs/eval-import.md). No AgentDefinitionRelease is needed (ForRelease is ZeroOrOne).
+
+  Seeds:
+  - MeshBoard "Agent evals" (rtWellKnownName agent-evals): how to read it, the pass rate per group with one bar per
+    iteration, the pass rate table (group, iteration, pass rate, passed, runs) and every eval case result.
+  - Two runtime queries (System/SimpleRtQuery): agent-evals-pass-rate over AgentQualityMetric and agent-evals-results
+    over AgentEvalResult.
+
+  It seeds no client, role, pipeline, configuration or secret. Not service-managed: a tenant gets it only with
+  InstallBlueprint (System.Ai must already be on the tenant, e.g. through System.Ai.Starter), and UninstallBlueprint
+  removes the board and the queries again.
+
+# System.Ai 4.14 brings AgentEvalResult and AgentQualityMetric, 4.19 the agent-quality channel that is their only
+# writer since then (the import script needs it); System.UI 2.2 is the floor of Dashboard/DashboardWidget
+# with the Config JSON the widgets here use (the same floor as System.Ai.AgentQuality). Both are service-managed.
+ckModelDependencies:
+  - System.Ai-[4.19,5.0)
+  - System.UI-[2.2,3.0)
+
+seedDataPaths:
+  - seed-data/queries.yaml
+  - seed-data/board-evals.yaml
