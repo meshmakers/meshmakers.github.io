@@ -1,0 +1,483 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+- EnergyCommunity-[5.0,6.0)
+- Basic.Energy-[2.0,3.0)
+- System.Communication-[3.31,5.0)
+
+# One DataFlow with its pipeline — the seed carries the pipeline definition inline.
+# Part of the EnergyCommunity.Billing blueprint — see blueprint.yaml for the full file list.
+# AB#10561 (Billing 3.7.0): POST /switchNumberingOnRelease writes the Release block on the number
+# range BillingDocumentDocumentNumber (System/AutoIncrement.Release) once per community; runbook
+# docs/runbooks/ec-numbering-on-release-switch.md.
+entities:
+
+- rtId: 6b1600000000000000106561
+  rtCreationDateTime: 2026-12-07T14:00:00.0000000Z
+  rtChangedDateTime: 2026-12-07T14:00:00.0000000Z
+  ckTypeId: System.Communication/Pipeline-1
+  associations:
+  - roleId: System/ParentChild-1
+    targetRtId: 6b1600000000000000106560
+    targetCkTypeId: System.Communication/DataFlow-1
+    attributes: []
+  - roleId: System.Communication/Executes-1
+    targetRtId: '670000000000000000000002'
+    targetCkTypeId: System.Communication/Adapter-1
+    attributes: []
+  attributes:
+  - id: System.Communication/DeploymentState-1
+    value: 0
+  - id: System/Name-1
+    value: Mesh Pipeline
+  - id: System/Enabled-1
+    value: true
+  - id: System.Communication/PipelineDefinition-1
+    value: |
+      triggers:
+        - type: FromHttpRequest@2
+          path: /switchNumberingOnRelease
+          method: POST
+          # The switch changes how every future invoice of the community is numbered and cannot be undone;
+          # only an operator with EnergyCommunityManagement (directly or through EnergyCommunityOperators)
+          # may call it.
+          allowAnonymous: false
+          requiredRoles: [EnergyCommunityManagement]
+
+      transformations:
+        # POST /switchNumberingOnRelease  { confirmIrreversible?: true }
+        #
+        # AB#10561 (Billing 3.7.0): turns numbering on release on for this community by writing the Release
+        # block on the number range BillingDocumentDocumentNumber (System/AutoIncrement.Release, engine
+        # AB#8676, System 2.9):
+        #   StateAttribute BillingDocumentState, ReleasedValues [Released, Sent, Paid, Canceled],
+        #   ChangeableAttributes [BillingDocumentState]
+        # Format and CurrentValue stay, so the next released document continues the range with
+        # CurrentValue + 1. The block is not seeded by EnergyCommunity.Base (the engine's seed reader
+        # cannot read the StringArray members of that record, Bug AB#10652), so every community - fresh
+        # or running - needs this switch once before its first billing run in the new mode.
+        #
+        # IRREVERSIBLE (engine concept D11): once the range has numbered with Release, the block can neither
+        # be removed nor loosened. The route therefore writes only when the body says
+        # `confirmIrreversible: true` (a JSON boolean); without it the answer is `confirmationRequired`
+        # with the warning and the result of the guard, and nothing is written.
+        #
+        # Guard (decision Markus Roider 2026-12-04): the switch refuses while any billing document is a
+        # draft, because a draft of the old mode already carries a number and a period with drafts is not
+        # fully released or cancelled. The answer lists the drafts and their periods; 0 EUR drafts
+        # (total rounded to cents 0.00, AB#10557) are listed separately - they are never released, so they
+        # must be cancelled before the switch (in the old mode they become Canceled and keep their number).
+        #
+        # Answer (HTTP 200): { status, message, switched, alreadySwitched, irreversible,
+        #                      numberRange: { format, currentValue }, openDrafts: { count, items, periods },
+        #                      zeroEuroDrafts: { count, items } }
+        #   status ok                    the range numbers on release now (or did already: alreadySwitched)
+        #   status confirmationRequired  the guard passes; call again with confirmIrreversible: true
+        #   status refused               drafts exist (listed); nothing changed
+        #   status error                 the number range is missing, or the Release block is not there
+        #                                after the write (the tenant lacks System 2.9 / Basic 2.9, i.e.
+        #                                EnergyCommunity.Base 3.8.0)
+        # Built from standard nodes only (no ExecuteCSharp@1). Lists hold at most 1000 drafts per kind.
+
+        - type: SetPrimitiveValue@1
+          targetPath: $.status
+          value: error
+          valueType: String
+        - type: SetPrimitiveValue@1
+          targetPath: $.message
+          value: "The number range BillingDocumentDocumentNumber was not found; nothing was changed."
+          valueType: String
+        - type: SetPrimitiveValue@1
+          targetPath: $.switched
+          value: false
+          valueType: Boolean
+        - type: SetPrimitiveValue@1
+          targetPath: $.alreadySwitched
+          value: false
+          valueType: Boolean
+        - type: SetPrimitiveValue@1
+          targetPath: $.irreversible
+          value: "Numbering on release cannot be switched off or loosened once the first document has been numbered with it (engine D11)."
+          valueType: String
+        - type: SetPrimitiveValue@1
+          targetPath: $.phase
+          value: none
+          valueType: String
+
+        - type: GetRtEntitiesByType@1
+          identity: ServiceAccount
+          description: the number range of the billing documents
+          ckTypeId: System/AutoIncrement
+          take: 1
+          targetPath: $.range
+          fieldFilters:
+            - attributePath: RtWellKnownName
+              operator: Equals
+              comparisonValue: BillingDocumentDocumentNumber
+
+        - type: If@1
+          description: the number range exists
+          path: $.range.Items[0].RtId
+          operator: NotEquals
+          value: null
+          valueType: String
+          transformations:
+            - type: SetPrimitiveValue@1
+              targetPath: $.phase
+              value: check
+              valueType: String
+            - type: SelectByPath@1
+              description: format and counter before the switch
+              selectPath:
+                - path: $.range.Items[0].Attributes.Format
+                  targetPath: $.numberRange.format
+                - path: $.range.Items[0].Attributes.CurrentValue
+                  targetPath: $.numberRange.currentValue
+
+        - type: If@1
+          description: the range numbers on release already
+          path: $.range.Items[0].Attributes.Release.Attributes.StateAttribute
+          operator: NotEquals
+          value: null
+          valueType: String
+          transformations:
+            - type: SetPrimitiveValue@1
+              targetPath: $.phase
+              value: done
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.status
+              value: ok
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.alreadySwitched
+              value: true
+              valueType: Boolean
+            - type: SetPrimitiveValue@1
+              targetPath: $.message
+              value: "The community numbers on release already; nothing was changed."
+              valueType: String
+
+        # Guard: every draft, the 0 EUR drafts apart (same cent rule as the release routes, AB#10557).
+        - type: If@1
+          description: the guard runs
+          path: $.phase
+          operator: Equals
+          value: check
+          valueType: String
+          transformations:
+            - type: GetRtEntitiesByType@1
+              identity: ServiceAccount
+              description: drafts with a total of at least +0.01 EUR after cent rounding
+              ckTypeId: EnergyCommunity/BillingDocument
+              take: 1000
+              targetPath: $.positiveDrafts
+              fieldFilters:
+                - attributePath: billingDocumentState
+                  operator: Equals
+                  comparisonValue: 0
+                - attributePath: grossTotal
+                  operator: GreaterEqualThan
+                  comparisonValue: 0.004999999
+            - type: GetRtEntitiesByType@1
+              identity: ServiceAccount
+              description: drafts with a total of at most -0.01 EUR after cent rounding
+              ckTypeId: EnergyCommunity/BillingDocument
+              take: 1000
+              targetPath: $.negativeDrafts
+              fieldFilters:
+                - attributePath: billingDocumentState
+                  operator: Equals
+                  comparisonValue: 0
+                - attributePath: grossTotal
+                  operator: LessEqualThan
+                  comparisonValue: -0.004999999
+            - type: GetRtEntitiesByType@1
+              identity: ServiceAccount
+              description: 0 EUR drafts
+              ckTypeId: EnergyCommunity/BillingDocument
+              take: 1000
+              targetPath: $.zeroDrafts
+              fieldFilters:
+                - attributePath: billingDocumentState
+                  operator: Equals
+                  comparisonValue: 0
+                - attributePath: grossTotal
+                  operator: GreaterThan
+                  comparisonValue: -0.004999999
+                - attributePath: grossTotal
+                  operator: LessThan
+                  comparisonValue: 0.004999999
+
+            - type: Flatten@1
+              description: the drafts with a total
+              path: $.positiveDrafts.Items[*]
+              targetPath: $.open
+              targetValueKind: Simple
+              targetValueWriteMode: Overwrite
+            - type: Flatten@1
+              path: $.negativeDrafts.Items[*]
+              targetPath: $.open
+              targetValueKind: Simple
+              targetValueWriteMode: Append
+            - type: ForEach@1
+              description: one list entry per draft with a total
+              iterationPath: $.open
+              targetPath: $.openDrafts.items
+              mergePath: $.e
+              transformations:
+                - type: SelectByPath@1
+                  selectPath:
+                    - path: $.key.RtId
+                      targetPath: $.e.rtId
+                    - path: $.key.Attributes.DocumentNumber
+                      targetPath: $.e.documentNumber
+                    - path: $.key.Attributes.GrossTotal
+                      targetPath: $.e.grossTotal
+                    - path: $.key.Attributes.TimeRange.Attributes.From
+                      targetPath: $.e.from
+                    - path: $.key.Attributes.TimeRange.Attributes.To
+                      targetPath: $.e.to
+            - type: ForEach@1
+              description: one list entry per 0 EUR draft
+              iterationPath: $.zeroDrafts.Items
+              targetPath: $.zeroEuroDrafts.items
+              mergePath: $.e
+              transformations:
+                - type: SelectByPath@1
+                  selectPath:
+                    - path: $.key.RtId
+                      targetPath: $.e.rtId
+                    - path: $.key.Attributes.DocumentNumber
+                      targetPath: $.e.documentNumber
+                    - path: $.key.Attributes.GrossTotal
+                      targetPath: $.e.grossTotal
+                    - path: $.key.Attributes.TimeRange.Attributes.From
+                      targetPath: $.e.from
+                    - path: $.key.Attributes.TimeRange.Attributes.To
+                      targetPath: $.e.to
+            - type: If@1
+              description: periods only when drafts with a total exist
+              path: $.open[0].RtId
+              operator: NotEquals
+              value: null
+              valueType: String
+              transformations:
+                - type: Distinct@1
+                  description: the periods of the drafts with a total
+                  path: $.openDrafts.items
+                  distinctValuePath: $.from
+                  targetPath: $.periodDrafts
+                - type: ForEach@1
+                  description: one entry per period that is not fully released or cancelled
+                  iterationPath: $.periodDrafts
+                  targetPath: $.openDrafts.periods
+                  mergePath: $.e
+                  transformations:
+                    - type: SelectByPath@1
+                      selectPath:
+                        - path: $.key.from
+                          targetPath: $.e.from
+                        - path: $.key.to
+                          targetPath: $.e.to
+            - type: SumAggregation@1
+              description: number of drafts with a total
+              targetPath: $.openDrafts.count
+              # TotalCount, not the list: a list holds at most 1000 drafts per read.
+              aggregations:
+                - path: $.positiveDrafts
+                  aggregationPath: $.TotalCount
+                  value: 1
+                - path: $.negativeDrafts
+                  aggregationPath: $.TotalCount
+                  value: 1
+            - type: SumAggregation@1
+              description: number of 0 EUR drafts
+              targetPath: $.zeroEuroDrafts.count
+              aggregations:
+                - path: $.zeroDrafts
+                  aggregationPath: $.TotalCount
+                  value: 1
+
+            - type: SetPrimitiveValue@1
+              targetPath: $.phase
+              value: guardPassed
+              valueType: String
+            - type: If@1
+              description: drafts with a total exist - refuse
+              path: $.openDrafts.count
+              operator: GreaterThan
+              value: 0
+              valueType: Double
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.phase
+                  value: refused
+                  valueType: String
+                - type: SetPrimitiveValue@1
+                  targetPath: $.message
+                  value: "Not switched: drafts exist (openDrafts, by period). Release or cancel every draft first, so that every period is fully released or cancelled; nothing was changed."
+                  valueType: String
+            - type: If@1
+              description: 0 EUR drafts exist - refuse
+              path: $.zeroEuroDrafts.count
+              operator: GreaterThan
+              value: 0
+              valueType: Double
+              transformations:
+                - type: If@1
+                  description: and no draft with a total
+                  path: $.phase
+                  operator: Equals
+                  value: guardPassed
+                  valueType: String
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.message
+                      value: "Not switched: 0 EUR drafts exist (zeroEuroDrafts). They are never released - cancel them before the switch; nothing was changed."
+                      valueType: String
+                - type: If@1
+                  description: and drafts with a total
+                  path: $.phase
+                  operator: Equals
+                  value: refused
+                  valueType: String
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.message
+                      value: "Not switched: drafts exist (openDrafts, by period) - release or cancel them - and 0 EUR drafts (zeroEuroDrafts) - cancel them before the switch, they are never released; nothing was changed."
+                      valueType: String
+                - type: SetPrimitiveValue@1
+                  targetPath: $.phase
+                  value: refused
+                  valueType: String
+            - type: If@1
+              description: refused
+              path: $.phase
+              operator: Equals
+              value: refused
+              valueType: String
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.status
+                  value: refused
+                  valueType: String
+
+        - type: If@1
+          description: the guard passed
+          path: $.phase
+          operator: Equals
+          value: guardPassed
+          valueType: String
+          transformations:
+            - type: SetPrimitiveValue@1
+              targetPath: $.status
+              value: confirmationRequired
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.message
+              value: "The switch can run: no draft is open. It is IRREVERSIBLE - once the first document is numbered on release the block can neither be removed nor loosened. Call again with confirmIrreversible: true to switch; nothing was changed."
+              valueType: String
+            # Only a JSON boolean true confirms.
+            - type: If@1
+              description: the caller confirmed the irreversible switch - write
+              path: $.body.confirmIrreversible
+              operator: Equals
+              value: true
+              valueType: Boolean
+              transformations:
+                - type: WriteJson@1
+                  description: the Release block
+                  targetPath: $.release
+                  jsonString: '{"CkRecordId":"System/NumberRangeRelease","Attributes":{"StateAttribute":"BillingDocumentState","ReleasedValues":["Released","Sent","Paid","Canceled"],"ChangeableAttributes":["BillingDocumentState"]}}'
+                - type: CreateUpdateInfo@1
+                  description: write the Release block on the number range
+                  targetPath: $._result._items
+                  targetValueKind: Array
+                  targetValueWriteMode: Append
+                  updateKind: UPDATE
+                  ckTypeId: System/AutoIncrement
+                  rtIdPath: $.range.Items[0].RtId
+                  attributeUpdates:
+                    - attributeName: Release
+                      attributeValueType: Record
+                      valuePath: $.release
+                - type: ApplyChanges@2
+                  identity: ServiceAccount
+                  description: switch the number range
+                  entityUpdatesPath: $._result._items
+                - type: GetRtEntitiesByType@1
+                  identity: ServiceAccount
+                  description: read the number range again
+                  ckTypeId: System/AutoIncrement
+                  take: 1
+                  targetPath: $.rangeAfter
+                  fieldFilters:
+                    - attributePath: RtWellKnownName
+                      operator: Equals
+                      comparisonValue: BillingDocumentDocumentNumber
+                - type: SetPrimitiveValue@1
+                  targetPath: $.status
+                  value: error
+                  valueType: String
+                - type: SetPrimitiveValue@1
+                  targetPath: $.message
+                  value: "Not switched: the number range carries no Release block after the write. The tenant needs System 2.9 and Basic 2.9 (EnergyCommunity.Base 3.8.0 or later) - update Base first."
+                  valueType: String
+                - type: If@1
+                  description: the range numbers on release now
+                  path: $.rangeAfter.Items[0].Attributes.Release.Attributes.StateAttribute
+                  operator: Equals
+                  value: BillingDocumentState
+                  valueType: String
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.status
+                      value: ok
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.switched
+                      value: true
+                      valueType: Boolean
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.message
+                      value: "Switched: the community numbers on release. The next released document gets numberRange.currentValue + 1; drafts carry no number. This cannot be undone."
+                      valueType: String
+                    - type: SelectByPath@1
+                      description: format and counter after the switch (unchanged)
+                      selectPath:
+                        - path: $.rangeAfter.Items[0].Attributes.Format
+                          targetPath: $.numberRange.format
+                        - path: $.rangeAfter.Items[0].Attributes.CurrentValue
+                          targetPath: $.numberRange.currentValue
+
+        # The adapter answers with the final data context verbatim; reduce it to the report fields.
+        - type: Project@1
+          description: Shape the HTTP response body
+          clear: true
+          fields:
+            - path: $.status
+              inclusion: true
+            - path: $.message
+              inclusion: true
+            - path: $.switched
+              inclusion: true
+            - path: $.alreadySwitched
+              inclusion: true
+            - path: $.irreversible
+              inclusion: true
+            - path: $.numberRange
+              inclusion: true
+            - path: $.openDrafts
+              inclusion: true
+            - path: $.zeroEuroDrafts
+              inclusion: true
+  - id: System.Communication/StatusMessage-1
+- rtId: 6b1600000000000000106560
+  rtCreationDateTime: 2026-12-07T14:00:00.0000000Z
+  rtChangedDateTime: 2026-12-07T14:00:00.0000000Z
+  ckTypeId: System.Communication/DataFlow-1
+  associations: []
+  attributes:
+  - id: System/Name-1
+    value: energy-switch-numbering-on-release
+  - id: System/Description-1
