@@ -1,0 +1,561 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+- EnergyCommunity-[5.0,6.0)
+- Basic.Energy-[2.0,3.0)
+# 3.31 floor, not 3.26: the send pipelines below read BankAccountIban, BankAccountHolder
+# and EmailFooterImage off EnergyCommunityConfiguration. On 3.26 those attributes simply do
+# not exist, and the resolver cannot tell an attribute the model never declared from one an
+# operator left blank - it substitutes nothing and warns, so offene-abrechnung asks a member
+# to pay into an empty account. Refusing the install is the only place that difference is
+# still visible.
+- System.Communication-[3.31,5.0)
+- System.Notification-[2.0,3.0)
+- System.UI-[2.4,3.0)
+
+# One DataFlow with its pipeline — the seed carries the pipeline definition inline.
+# Part of the EnergyCommunity.Billing blueprint — see blueprint.yaml for the full file list.
+entities:
+
+# Source: _calculation/energy-release-all-billing-document.yaml
+- rtId: 689e35aa0b31042892179018
+  rtCreationDateTime: 2025-08-14T19:14:50.6020000Z
+  rtChangedDateTime: 2025-08-20T05:45:28.5740000Z
+  ckTypeId: System.Communication/DataFlow-1
+  associations: []
+  attributes:
+    - id: System/Name-1
+      value: energy-release-all-billing-document
+    - id: System/Description-1
+      value: Releases a page (e. g. 5) of billing documents of a time range, by creating PDF documents and setting the corresponding state.
+- rtId: 689e35bb0b31042892179019
+  rtCreationDateTime: 2025-08-14T19:15:07.9380000Z
+  rtChangedDateTime: 2025-08-22T12:23:36.4740000Z
+  ckTypeId: System.Communication/Pipeline-1
+  associations:
+    - roleId: System/ParentChild-1
+      targetRtId: 689e35aa0b31042892179018
+      targetCkTypeId: System.Communication/DataFlow-1
+      attributes: []
+    - roleId: System.Communication/Executes-1
+      targetRtId: '670000000000000000000002'
+      targetCkTypeId: System.Communication/Adapter-1
+      attributes: []
+    # Uses → EnergyCommunityConfiguration: the report name and its file name prefix
+    # (billingReportName, billingReportFilePrefix) resolve through
+    # GetPipelineConfigByWellKnownName@1, which only sees linked configurations.
+    - roleId: System.Communication/Uses-1
+      targetRtId: 69775cca547399077ac963a1
+      targetCkTypeId: System.Communication/EnergyCommunityConfiguration-1
+      attributes: []
+  attributes:
+    - id: System.Communication/DeploymentState-1
+      value: 0
+    - id: System/Name-1
+      value: Mesh Pipeline
+    - id: System/Enabled-1
+      value: true
+    - id: System.Communication/PipelineDefinition-1
+      value: |+
+        triggers:
+          - type: FromHttpRequest@2
+            path: /releaseAllBillingDocumentForPeriod
+            method: POST
+            # AB#5627 phase A: a valid token of this tenant is required. Phase B adds the
+            # required role once the roles are assigned in every productive tenant.
+            allowAnonymous: false
+            requiredRoles: []
+
+        transformations:
+          # The report and its file name prefix come from the community configuration, as in
+          # /releaseBillingDocument: a community releases with its own report definition.
+          - type: GetPipelineConfigByWellKnownName@1
+            wellKnownName: "EnergyCommunityConfiguration"
+            targetPath: $.config
+          # AB#10557: a draft whose gross total rounded to cents is 0.00 is never released - no number, no
+          # PDF, no mail; it stays a draft and is shown as information only. Same cent rule as the
+          # settlement (AB#10549/AB#10560: half away from zero, sign(x) * 1e-9 nudge): a total is 0 EUR when
+          # -0.004999999 < GrossTotal < 0.004999999. Until Billing 3.7.0 the read filtered
+          # `grossTotal NotEquals 0.0`, so the float noise of an older document (e.g. 1e-12) was released.
+          # The 0 EUR drafts must stay out of the read itself: the app calls this route until `remaining` is
+          # 0, and a draft that is selected but never released would be selected again on every call. The
+          # filters cannot say "above +0.005 or below -0.005" in one read, so invoices (positive totals) and
+          # credit notes (negative totals) are read separately, credit notes once no invoice is left; each
+          # call still releases at most 5 documents.
+          - type: GetRtEntitiesByType@1
+            identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+            description: drafts of the period with a total of at least +0.01 EUR after cent rounding (AB#10557)
+            targetPath: $.billingDocuments
+            ckTypeId: EnergyCommunity/BillingDocument
+            skip: 0
+            take: 5
+            fieldFilters:
+              - attributePath: billingDocumentState
+                operator: Equals
+                comparisonValue: 0
+              - attributePath: timeRange.from
+                operator: Equals
+                comparisonValuePath: $.body.timeRange.from
+              - attributePath: timeRange.to
+                operator: Equals
+                comparisonValuePath: $.body.timeRange.to
+              - attributePath: grossTotal
+                operator: GreaterEqualThan
+                comparisonValue: 0.004999999
+          - type: GetRtEntitiesByType@1
+            identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+            description: drafts of the period with a total of at most -0.01 EUR after cent rounding (AB#10557)
+            targetPath: $.creditDocuments
+            ckTypeId: EnergyCommunity/BillingDocument
+            skip: 0
+            take: 5
+            fieldFilters:
+              - attributePath: billingDocumentState
+                operator: Equals
+                comparisonValue: 0
+              - attributePath: timeRange.from
+                operator: Equals
+                comparisonValuePath: $.body.timeRange.from
+              - attributePath: timeRange.to
+                operator: Equals
+                comparisonValuePath: $.body.timeRange.to
+              - attributePath: grossTotal
+                operator: LessEqualThan
+                comparisonValue: -0.004999999
+          - type: GetRtEntitiesByType@1
+            identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+            description: 0 EUR drafts of the period, counted for the answer and never released (AB#10557)
+            targetPath: $.zeroTotalDocuments
+            ckTypeId: EnergyCommunity/BillingDocument
+            skip: 0
+            take: 1
+            fieldFilters:
+              - attributePath: billingDocumentState
+                operator: Equals
+                comparisonValue: 0
+              - attributePath: timeRange.from
+                operator: Equals
+                comparisonValuePath: $.body.timeRange.from
+              - attributePath: timeRange.to
+                operator: Equals
+                comparisonValuePath: $.body.timeRange.to
+              - attributePath: grossTotal
+                operator: GreaterThan
+                comparisonValue: -0.004999999
+              - attributePath: grossTotal
+                operator: LessThan
+                comparisonValue: 0.004999999
+          - type: WriteJson@1
+            description: the drafts this call releases (AB#10557)
+            targetPath: $.toRelease
+            jsonString: "[]"
+          - type: Flatten@1
+            description: invoices first (AB#10557)
+            path: $.billingDocuments.Items[*]
+            targetPath: $.toRelease
+            targetValueKind: Simple
+            targetValueWriteMode: Append
+          - type: If@1
+            description: credit notes once no invoice of the period is left (AB#10557)
+            path: $.billingDocuments.TotalCount
+            operator: Equals
+            value: 0
+            valueType: Int
+            transformations:
+              - type: Flatten@1
+                path: $.creditDocuments.Items[*]
+                targetPath: $.toRelease
+                targetValueKind: Simple
+                targetValueWriteMode: Append
+          # AB#2160: DocumentDate = the release day, the calendar day in Europe/Vienna, stored as that day at
+          # 00:00 UTC so every reader (app, PDF, mail) shows the same date whatever time zone it formats in.
+          - type: DateTime@1
+            description: now (UTC)
+            operation: Now
+            targetPath: $.releaseDay
+          - type: DateTime@1
+            description: now in Vienna
+            operation: ConvertToTimeZone
+            path: $.releaseDay
+            value: Europe/Vienna
+            targetPath: $.releaseDay
+          - type: DateTime@1
+            description: the Vienna calendar day of the release
+            operation: Format
+            path: $.releaseDay
+            value: "yyyy-MM-dd'T00:00:00Z'"
+            targetPath: $.releaseDay
+          # AB#2160: numbering on release. Each draft is written first - state Released and DocumentDate =
+          # release day; in that write the engine gives it the next number of BillingDocumentDocumentNumber
+          # (System/AutoIncrement.Release). The PDFs are generated afterwards, so they show number and date.
+          - type: ForEach@1
+            description: iterate billing documents
+            iterationPath: $.toRelease
+            mergePath: $.updates
+            targetPath: $.updates
+            transformations:
+              - type: If@1
+                description: Check if billing document was found and is in status DRAFT
+                operator: Equals
+                path: $.key.Attributes.BillingDocumentState
+                value: 0
+                valueType: Integer
+                transformations:
+                  - type: SetPrimitiveValue@1
+                    targetPath: $.updates.selected
+                    value: 1
+                    valueType: Int
+                  - type: CreateUpdateInfo@1
+                    targetPath: $.updates._items
+                    targetValueKind: Array
+                    updateKind: UPDATE
+                    ckTypeId: EnergyCommunity/BillingDocument
+                    rtIdPath: $.key.RtId
+                    attributeUpdates:
+                      - attributeName: BillingDocumentState
+                        attributeValueType: Enum
+                        value: 1
+                      - attributeName: DocumentDate
+                        attributeValueType: DateTime
+                        valuePath: $.full.releaseDay
+                  - type: ApplyChanges@2 # we update here item-by-item
+                    identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                    entityUpdatesPath: $.updates._items
+                  - type: SetPrimitiveValue@1
+                    targetPath: $.updates.released
+                    value: 1
+                    valueType: Int
+                  - type: SetPrimitiveValue@1
+                    targetPath: $.updates.report
+                    value: 1
+                    valueType: Int
+                  - type: SetPrimitiveValue@1
+                    targetPath: $.updates.rtId
+                    valuePath: $.key.RtId
+                    valueType: String
+          - type: Flatten@1
+            path: $.updates[*]._items[*]
+            targetPath: $._result._items
+            targetValueKind: Simple
+            targetValueWriteMode: Overwrite
+          # AB#2160: once no draft of the period is left to release, the released documents of the period
+          # without a stored PDF (their PDF failed after the state write) get it again; they keep number and
+          # date, nothing of them is written. So "release all" once more completes a period after a failure.
+          - type: WriteJson@1
+            description: the documents whose PDF this call generates (AB#2160)
+            targetPath: $.toReport
+            jsonString: "[]"
+          - type: Flatten@1
+            path: $.updates[*]
+            targetPath: $.toReport
+            targetValueKind: Simple
+            targetValueWriteMode: Append
+          - type: If@1
+            description: no draft of the period left to release (AB#2160)
+            path: $.toRelease[0].RtId
+            operator: Equals
+            value: null
+            valueType: String
+            transformations:
+              - type: GetRtEntitiesByType@1
+                identity: ServiceAccount
+                description: released documents of the period (AB#2160)
+                targetPath: $.releasedDocuments
+                ckTypeId: EnergyCommunity/BillingDocument
+                skip: 0
+                take: 1000
+                fieldFilters:
+                  - attributePath: billingDocumentState
+                    operator: Equals
+                    comparisonValue: 1
+                  - attributePath: timeRange.from
+                    operator: Equals
+                    comparisonValuePath: $.body.timeRange.from
+                  - attributePath: timeRange.to
+                    operator: Equals
+                    comparisonValuePath: $.body.timeRange.to
+              # Join@1 fails on a missing path, so the rest runs only when the period has a released document.
+              - type: If@1
+                description: the period has released documents (AB#2160)
+                path: $.releasedDocuments.Items[0].RtId
+                operator: NotEquals
+                value: null
+                valueType: String
+                transformations:
+                  - type: GetAssociationTargets@1
+                    identity: ServiceAccount
+                    description: stored PDFs of the released documents (AB#2160)
+                    associationRoleId: System/Related
+                    graphDirection: Inbound
+                    originCkTypeId: EnergyCommunity/BillingDocument
+                    targetCkTypeId: System.Files/FileSystemItem
+                    originRtIdPath: $.releasedDocuments.Items[*].RtId
+                    targetPath: $.fileSystemItems
+                  - type: Join@1
+                    description: released documents with their stored PDF (AB#2160)
+                    path: $.releasedDocuments.Items[*]
+                    keyPath: $.RtId
+                    joinPath: $.fileSystemItems[*]
+                    joinKeyPath: $.OriginRtId
+                    itemPath: $.fileSystemItem
+                  - type: ForEach@1
+                    description: released documents without a stored PDF (AB#2160)
+                    iterationPath: $.releasedDocuments.Items
+                    mergePath: $.retries
+                    targetPath: $.retries
+                    transformations:
+                      - type: If@1
+                        description: no stored PDF
+                        path: $.key.fileSystemItem[0].Items[0].RtId
+                        operator: Equals
+                        value: null
+                        valueType: String
+                        transformations:
+                          - type: SetPrimitiveValue@1
+                            targetPath: $.retries.retry
+                            value: 1
+                            valueType: Int
+                          - type: SetPrimitiveValue@1
+                            targetPath: $.retries.report
+                            value: 1
+                            valueType: Int
+                          - type: SetPrimitiveValue@1
+                            targetPath: $.retries.rtId
+                            valuePath: $.key.RtId
+                            valueType: String
+                  - type: Flatten@1
+                    path: $.retries[*]
+                    targetPath: $.toReport
+                    targetValueKind: Simple
+                    targetValueWriteMode: Append
+          # AB#2160: the PDFs. AB#8932: a failed MakeHttpRequest@1 (onHttpError LogAndStop, the default) logs
+          # and skips the rest of this iteration: `reported` is not set; the document is Released with its
+          # number and gets its PDF on the next call once no draft is left.
+          - type: ForEach@1
+            description: generate and store the PDFs
+            iterationPath: $.toReport
+            mergePath: $.reports
+            targetPath: $.reports
+            transformations:
+              - type: If@1
+                description: this document needs its PDF
+                path: $.key.report
+                operator: Equals
+                value: 1
+                valueType: Int
+                transformations:
+                  - type: SetPrimitiveValue@1
+                    targetPath: $.reports.tried
+                    value: 1
+                    valueType: Int
+                  - type: MakeHttpRequest@1
+                    description: Call the reporting API to generate and store the Billing Document
+                    targetPath: $.reportDetails
+                    method: POST
+                    urlPath: $.full.body.reportUrlTemplate # https://localhost:5007/{tenantId}/v1/reports/generateAndStoreWithRelatedEntity?reportUri={reportUri}&fileSystemFolderUri={fileSystemFolderUri}&reportFileNamePrefix={reportFileNamePrefix}&billingDocumentRtId={billingDocumentRtId}&relatedEntityId=EnergyCommunity/BillingDocument@{relatedEntityId}
+                    pathParameters:
+                      # Report name and prefix resolve from EnergyCommunityConfiguration
+                      # (loaded into $.full.config above), exactly as in /releaseBillingDocument.
+                      # GenerateAndStoreReport@1 takes both as literals only, so a period could
+                      # only ever be released with one fixed report name for every community.
+                      - name: reportUri
+                        valuePath: $.full.config.billingReportName
+                      - name: fileSystemFolderUri
+                        value: /
+                      - name: reportFileNamePrefix
+                        valuePath: $.full.config.billingReportFilePrefix
+                      - name: billingDocumentRtId
+                        valuePath: $.key.rtId
+                      - name: relatedEntityId
+                        valuePath: $.key.rtId
+                    headerParameters:
+                      - name: Accept
+                        value: "application/json"
+                      - name: User-Agent
+                        value: "OctoMesh-Pipeline/1.0"
+                  # The reporting service answers a stored report with { reportUri }. A success
+                  # without it stored no file.
+                  - type: If@1
+                    description: the report was generated and stored
+                    path: $.reportDetails.reportUri
+                    operator: NotEquals
+                    value: null
+                    valueType: String
+                    transformations:
+                      - type: SetPrimitiveValue@1
+                        targetPath: $.reports.reported
+                        value: 1
+                        valueType: Int
+          # AB#8932: what happened, counted from the loops above. `total` is every draft of the period
+          # this call could select (TotalCount of the read, which takes 5), so `remaining` is what the
+          # next call finds: total - released.
+          - type: SumAggregation@1
+            description: drafts the release tried
+            targetPath: $.counts.selected
+            aggregations:
+              - path: $.updates[*]
+                aggregationPath: $.selected
+                value: 1
+          - type: SumAggregation@1
+            description: drafts released (state, number and date written)
+            targetPath: $.counts.released
+            aggregations:
+              - path: $.updates[*]
+                aggregationPath: $.released
+                value: 1
+          - type: SumAggregation@1
+            description: released documents whose missing PDF was generated again (AB#2160)
+            targetPath: $.counts.retried
+            aggregations:
+              - path: $.toReport[*]
+                aggregationPath: $.retry
+                value: 1
+          - type: SumAggregation@1
+            description: PDFs the call tried to generate
+            targetPath: $.counts.reportTried
+            aggregations:
+              - path: $.reports[*]
+                aggregationPath: $.tried
+                value: 1
+          - type: SumAggregation@1
+            description: PDFs generated and stored
+            targetPath: $.counts.reported
+            aggregations:
+              - path: $.reports[*]
+                aggregationPath: $.reported
+                value: 1
+          - type: Math@1
+            description: documents whose PDF could not be generated (they are Released with their number)
+            path: $.counts
+            itemPath: $.reportTried
+            operation: Subtract
+            valuePath: $.counts.reported
+            itemTargetPath: $.failed
+          - type: SetPrimitiveValue@1
+            targetPath: $.counts.total
+            value: 0
+            valueType: Double
+          - type: SetPrimitiveValue@1
+            targetPath: $.counts.total
+            valuePath: $.billingDocuments.TotalCount
+            valueType: Double
+          # AB#10557: the credit notes of the period count as well; the 0 EUR drafts never do, so a period
+          # whose only drafts are 0 EUR answers remaining 0 and the app stops.
+          - type: SetPrimitiveValue@1
+            targetPath: $.counts.creditTotal
+            value: 0
+            valueType: Double
+          - type: SetPrimitiveValue@1
+            targetPath: $.counts.creditTotal
+            valuePath: $.creditDocuments.TotalCount
+            valueType: Double
+          - type: Math@1
+            description: invoices and credit notes of the period (AB#10557)
+            path: $.counts
+            itemPath: $.total
+            operation: Add
+            valuePath: $.counts.creditTotal
+            itemTargetPath: $.total
+          - type: Math@1
+            description: drafts left for the next call
+            path: $.counts
+            itemPath: $.total
+            operation: Subtract
+            valuePath: $.counts.released
+            itemTargetPath: $.remaining
+          - type: SetPrimitiveValue@1
+            targetPath: $.counts.zeroTotal
+            value: 0
+            valueType: Double
+          - type: SetPrimitiveValue@1
+            description: 0 EUR drafts of the period, not released (AB#10557)
+            targetPath: $.counts.zeroTotal
+            valuePath: $.zeroTotalDocuments.TotalCount
+            valueType: Double
+          - type: Project@1
+            fields:
+              - path: "$.path"
+              - path: "$.method"
+              - path: "$.body"
+              - path: "$.billingDocuments"
+              - path: "$.creditDocuments"
+              - path: "$.zeroTotalDocuments"
+              - path: "$.toRelease"
+              - path: "$.updates"
+              - path: "$.releasedDocuments"
+              - path: "$.fileSystemItems"
+              - path: "$.retries"
+              - path: "$.toReport"
+              - path: "$.reports"
+
+          # AB#5627: the adapter answers the HTTP call with the final data context verbatim -
+          # request headers, principal, body and every intermediate result. Reduce it to
+          # status, message, released, failed, remaining (missing fields are skipped).
+          #
+          # AB#8932: the answer is ok only when every PDF this call tried was stored. Before, it was
+          # always ok, also when the reporting call failed (seen on staging-1: reporting answered 401, the
+          # route answered "ok"). A failed PDF answers status=error (HTTP 200) with the counts and the app
+          # stops there. AB#2160: the documents are Released with their number already; calling the route
+          # again releases the remaining drafts and, once none is left, generates the missing PDFs.
+          - type: SetPrimitiveValue@1
+            targetPath: $.status
+            value: ok
+            valueType: String
+          - type: SetPrimitiveValue@1
+            targetPath: $.message
+            value: "Billing documents released."
+            valueType: String
+          - type: If@1
+            description: a report could not be generated
+            path: $.counts.failed
+            operator: GreaterThan
+            value: 0
+            valueType: Double
+            transformations:
+              - type: SetPrimitiveValue@1
+                targetPath: $.status
+                value: error
+                valueType: String
+              - type: SetPrimitiveValue@1
+                targetPath: $.message
+                value: "At least one billing document is released with its number, but its PDF could not be generated. Download on such a document (or this route once no draft is left) generates the missing PDF."
+                valueType: String
+          - type: SetPrimitiveValue@1
+            targetPath: $.pdfRegenerated
+            valuePath: $.counts.retried
+            valueType: Int
+          - type: SetPrimitiveValue@1
+            targetPath: $.released
+            valuePath: $.counts.released
+            valueType: Int
+          - type: SetPrimitiveValue@1
+            targetPath: $.failed
+            valuePath: $.counts.failed
+            valueType: Int
+          - type: SetPrimitiveValue@1
+            targetPath: $.remaining
+            valuePath: $.counts.remaining
+            valueType: Int
+          # AB#10557: "not released: total 0 EUR" - every 0 EUR draft of the period, on every call.
+          - type: SetPrimitiveValue@1
+            targetPath: $.skippedZeroTotal
+            valuePath: $.counts.zeroTotal
+            valueType: Int
+          - type: Project@1
+            description: Shape the HTTP response body
+            clear: true
+            fields:
+              - path: $.status
+                inclusion: true
+              - path: $.message
+                inclusion: true
+              - path: $.released
+                inclusion: true
+              - path: $.failed
+                inclusion: true
+              - path: $.remaining
+                inclusion: true
+              - path: $.pdfRegenerated
+                inclusion: true
+              - path: $.skippedZeroTotal
+                inclusion: true
+    - id: System.Communication/StatusMessage-1
