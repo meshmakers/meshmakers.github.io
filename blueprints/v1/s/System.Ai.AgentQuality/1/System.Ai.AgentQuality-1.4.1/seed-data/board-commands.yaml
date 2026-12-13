@@ -1,0 +1,213 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# 1.4.0 (AB#10092): session commands on a MeshBoard (System.Ai 4.21) - running sessions with the row action "Stop
+# session", scheduled commands, missed/refused/failed ones and the last 7 days. The channel System.Ai/SessionCommands of
+# the AI service writes the commands; this file seeds only the board and its query. Refinery Studio handles the row
+# actions, keyed on this board's rtId (Stop) and on the Backlog board's rtId (Start).
+dependencies:
+  - System.Ai-[4.21,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  # Every SessionCommand, newest first.
+  - rtId: 6a27aa5100000000000000b1
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'session-commands'
+    - id: System/Description
+      value: 'Every session command (start or stop of a coding-agent session on an enrolled host), newest first.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/SessionCommand'
+    - id: System/Query.Columns
+      value:
+      # rtId: the row action "Stop session" hands it to Refinery Studio; no column shows it.
+      - rtId
+      - createdAt
+      - kind
+      - state
+      - workstationId
+      - featureRef
+      - role
+      - sessionId
+      - createdBy
+      - createdVia
+      - deliveredAt
+      - startedAt
+      - finishedAt
+      - stateReason
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'createdAt'
+        - id: System/SortOrder
+          value: 2
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  - rtId: 6a27aa5100000000000000b2
+    ckTypeId: System.UI/Dashboard
+    rtWellKnownName: session-commands
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'Session commands'
+    - id: System/Description
+      value: |-
+        Coding-agent sessions started and stopped from this tenant on enrolled machines: running sessions, scheduled, missed, refused and failed commands.
+        ---MESHBOARD_VARIABLES---
+        {"timeZoneMode":"utc","navigation":{"pinned":true,"order":5}}
+    - id: System.UI/Dashboard.Columns
+      value: 6
+    - id: System.UI/Dashboard.RowHeight
+      value: 200
+    - id: System.UI/Dashboard.Gap
+      value: 16
+
+  - rtId: 6a27aa5100000000000000b3
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa5100000000000000b2
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'How it works'
+    - id: System.UI/DashboardWidget.Type
+      value: 'markdown'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'static'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: ''
+    - id: System.UI/DashboardWidget.Config
+      value: '{"content":"**Sessions started and stopped from this tenant (AB#10092).** *Start session* on an Epic or Feature row of the board **Backlog** starts a coding-agent session on one of your enrolled machines; *Stop session* on a row of **Running sessions** stops it and lets it write its hand-over. Only the owner of a machine creates commands for it; the machine fetches only its own commands every 30 seconds. A command not fetched within 15 minutes becomes *Missed* and is never run late. *Created via* names the agent session that created a command (empty = created in the UI).","padding":"12px"}'
+
+  - rtId: 6a27aa5100000000000000b4
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa5100000000000000b2
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Running sessions'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa5100000000000000b1'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"startedAt","title":"Started (UTC)","dataType":"date"},{"field":"workstationId","title":"Workstation"},{"field":"featureRef","title":"Feature"},{"field":"role","title":"Role"},{"field":"sessionId","title":"Session"},{"field":"createdBy","title":"Started by"}],"filters":[{"attributePath":"kind","operator":"EQUALS","comparisonValue":"START"},{"attributePath":"state","operator":"EQUALS","comparisonValue":"STARTED"}],"pageSize":20,"sortable":true,"rowAction":{"label":"Stop session"},"description":"Sessions a machine started for a command and that were not stopped yet. Stop session asks the machine to stop the session and write its hand-over.","queryName":"session-commands","queryRtId":"6a27aa5100000000000000b1","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa5100000000000000b5
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa5100000000000000b2
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Scheduled'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa5100000000000000b1'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"createdAt","title":"Created (UTC)","dataType":"date"},{"field":"workstationId","title":"Workstation"},{"field":"featureRef","title":"Feature"},{"field":"role","title":"Role"},{"field":"createdBy","title":"Created by"},{"field":"kind","title":"Kind"},{"field":"deliveredAt","title":"Fetched (UTC)","dataType":"date"}],"filters":[{"attributePath":"state","operator":"EQUALS","comparisonValue":"SCHEDULED"}],"pageSize":10,"sortable":true,"description":"Created, not yet started or reported by the machine. Fetched = the machine has the command.","queryName":"session-commands","queryRtId":"6a27aa5100000000000000b1","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa5100000000000000b6
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa5100000000000000b2
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Missed, refused, failed'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 4
+    - id: System.UI/DashboardWidget.Row
+      value: 4
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 3
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 2
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa5100000000000000b1'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"finishedAt","title":"When (UTC)","dataType":"date"},{"field":"kind","title":"Kind"},{"field":"state","title":"State"},{"field":"stateReason","title":"Reason"},{"field":"workstationId","title":"Workstation"},{"field":"featureRef","title":"Feature"},{"field":"createdBy","title":"Created by"},{"field":"createdVia","title":"Created via"}],"filters":[{"attributePath":"state","operator":"MATCH_REG_EX","comparisonValue":"^(MISSED|REFUSED|FAILED)$"},{"attributePath":"createdAt","operator":"GREATER_EQUAL_THAN","comparisonValue":"@now(-10080)"}],"pageSize":10,"sortable":true,"description":"Missed, refused and failed commands of the last 7 days with their reason code.","queryName":"session-commands","queryRtId":"6a27aa5100000000000000b1","queryFamily":"runtime"}'
+
+  - rtId: 6a27aa5100000000000000b7
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa5100000000000000b2
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Last 7 days'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 6
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 3
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa5100000000000000b1'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"createdAt","title":"Created (UTC)","dataType":"date"},{"field":"workstationId","title":"Workstation"},{"field":"featureRef","title":"Feature"},{"field":"role","title":"Role"},{"field":"createdBy","title":"Created by"},{"field":"kind","title":"Kind"},{"field":"state","title":"State"},{"field":"startedAt","title":"Started (UTC)","dataType":"date"},{"field":"finishedAt","title":"Finished (UTC)","dataType":"date"},{"field":"stateReason","title":"Reason"},{"field":"createdVia","title":"Created via"}],"filters":[{"attributePath":"createdAt","operator":"GREATER_EQUAL_THAN","comparisonValue":"@now(-10080)"}],"pageSize":20,"sortable":true,"description":"Every command of the last 7 days, newest first (started, done, missed, refused, cancelled, failed).","queryName":"session-commands","queryRtId":"6a27aa5100000000000000b1","queryFamily":"runtime"}'
