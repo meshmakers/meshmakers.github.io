@@ -1,0 +1,2141 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+  - Meshmakers.Accounting-[3.1.0,4.0)
+  - System.Communication-[4.5,5.0)
+  - System.Files-[1.0,2.0)
+  - System.Identity-[3.0,4.0)
+  - System.UI-[2.2,3.0)
+entities:
+  # --- Pipelines: import-csv-transactions ---
+  - rtId: 67d4a2f0b2e4d8c3a1f00050
+    ckTypeId: System.Communication/DataFlow
+    attributes:
+      - id: System/Name
+        value: CSV Transaction Import
+      - id: System/Description
+        value: Imports bank transactions from Austrian bank CSV exports (UTF-16LE, comma-delimited, German date/number format), PayPal activity CSVs and myPayLife card CSVs (AB#8644)
+  # Austrian bank CSV import (George / easybank export, route /importCsvTransactions).
+  #
+  # TransactionId (the dedup key, AB#8646) - the Buchungsreferenz is NOT unique: the
+  # bank gives every line of a closing entry the same reference (quarter-end closing:
+  # 7 rows, account closing: 4 rows). Until AB#8646 the reference alone was the key,
+  # so the 2nd..nth row of such an entry was merged into the first and lost silently.
+  # Now every row is keyed like the PayLife import below:
+  #   BANKCSV-<first 20 hex of SHA-256 over own IBAN|reference|booking day|amount in
+  #   cents|purpose (trimmed, blanks collapsed)>-<ordinal among identical rows>
+  # Two identical rows stay two transactions, and the same or an overlapping export
+  # (whole days) numbers them the same way, so a re-import inserts nothing twice.
+  # The bank reference itself is stored as AccountServicerReference (the camt.053
+  # export and the BMD handover read it before they fall back to TransactionId).
+  #
+  # Legacy keys: transactions imported before AB#8646 carry TransactionId (and
+  # rtWellKnownName) = the bare reference. One "TransactionId In <references of the
+  # file>" lookup finds them; each stands for exactly ONE row of its reference group -
+  # the row with its amount and purpose, else its amount, else the first row (the old
+  # import inserted the first row of the file) - and that row counts as a duplicate.
+  # The other rows of the group are inserted under the new key. Legacy transactions
+  # are never modified (match state, links and comments stay untouched), so the first
+  # import after the fix completes a closing entry without duplicating anything, and
+  # every later import matches the same legacy row again.
+  #
+  # Response: { done, imported, duplicates, errors, errorRows[], balanceUpdated } -
+  # errorRows names the file row (header = row 1) and the reason of every row without a
+  # usable booking date or amount (no silent drop). The export carries no account
+  # balance, so the stored BankAccount balance is not updated (balanceUpdated: false);
+  # only the camt.053 import updates it (AB#6251).
+  # Tested by scripts/bank_csv_import_test.py (anonymised fixture
+  # scripts/fixtures/bank-csv/george-closing-entries.csv).
+  - rtId: 67d4a2f0b2e4d8c3a1f00051
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # AB#7800: runs as the blueprint pipeline identity (ServiceAccountConfig, AccountingManagement) instead of
+      # the adapter account octo-pipeline-sa-*; a pipeline is redeployed for a Uses edge to take effect.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: 67d4a2f0b2e4d8c3a1f00050
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: CSV Transaction Import Pipeline
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: |-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /importCsvTransactions
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+          transformations:
+            - type: WriteJson@1
+              description: No rows unless the file has data lines
+              targetPath: $.csvRows
+              jsonString: '[]'
+            - type: ImportFromCsv@1
+              description: Parse uploaded CSV file with Austrian bank format
+              fileIndex: 0
+              delimiter: ","
+              encoding: utf-16le
+              hasHeaderRow: true
+              targetPath: $.csvRows
+              targetValueWriteMode: Overwrite
+              targetValueKind: Simple
+              documentMode: Extend
+              columnMappings:
+                - sourceColumn: Buchungsdatum
+                  targetProperty: bookingDate
+                  dataType: DateTime
+                  dateFormat: dd.MM.yyyy
+                - sourceColumn: Valutadatum
+                  targetProperty: valueDate
+                  dataType: DateTime
+                  dateFormat: dd.MM.yyyy
+                - sourceColumn: Betrag
+                  targetProperty: amount
+                  dataType: Double
+                  numberCulture: de-AT
+                - sourceColumn: "W\u00E4hrung"
+                  targetProperty: currency
+                  dataType: String
+                - sourceColumn: Buchungs-Details
+                  targetProperty: purpose
+                  dataType: String
+                - sourceColumn: Buchungsreferenz
+                  targetProperty: transactionId
+                  dataType: String
+                - sourceColumn: Partnername
+                  targetProperty: counterpartName
+                  dataType: String
+                - sourceColumn: Partner IBAN
+                  targetProperty: counterpartIban
+                  dataType: String
+                - sourceColumn: BIC/SWIFT
+                  targetProperty: counterpartBic
+                  dataType: String
+                - sourceColumn: Zahlungsreferenz
+                  targetProperty: paymentReference
+                  dataType: String
+                - sourceColumn: Mandats ID
+                  targetProperty: mandateReference
+                  dataType: String
+                - sourceColumn: Creditor ID
+                  targetProperty: creditorId
+                  dataType: String
+                - sourceColumn: Eigene IBAN
+                  targetProperty: ownerIban
+                  dataType: String
+            # AB#8646: tested by scripts/bank_csv_import_test.py through
+            # scripts/extraction-check-harness (the nodes are located by their descriptions).
+            - type: ExecuteCSharp@1
+              description: AB#8646 Bank CSV rows - validate and key every row
+              timeoutMs: 30000
+              usings:
+                - System
+                - System.Linq
+                - System.Text
+                - System.Text.Json
+                - System.Text.RegularExpressions
+                - System.Collections.Generic
+                - System.Globalization
+                - System.Security.Cryptography
+              returnType: String
+              arguments:
+                - name: rows
+                  valuePath: $.csvRows
+                  dataType: RecordArray
+              targetPath: $.bcJson
+              code: |
+                var styles = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal;
+                var nf = new NumberFormatInfo { NumberDecimalSeparator = ",", NumberGroupSeparator = "." };
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e => {
+                  var s = e.ValueKind == JsonValueKind.String ? e.GetString()
+                    : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null : e.ToString();
+                  if (s == null) return null; s = s.Trim(); return s.Length == 0 ? null : s;
+                };
+                Func<string, string> Day = s => {
+                  if (s == null) return null;
+                  var m = Regex.Match(s, @"^\d{4}-\d{2}-\d{2}");
+                  if (m.Success) return m.Value;
+                  DateTime d;
+                  if (DateTime.TryParseExact(s, new[] { "dd.MM.yyyy", "d.M.yyyy" }, CultureInfo.InvariantCulture, styles, out d))
+                    return d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                  return null;
+                };
+                Func<JsonElement, decimal?> Num = e => {
+                  if (e.ValueKind == JsonValueKind.Number) { decimal v; return e.TryGetDecimal(out v) ? v : (decimal)e.GetDouble(); }
+                  var s = Str(e); if (s == null) return null; decimal w;
+                  if (decimal.TryParse(s.Replace(" ", ""), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowThousands, nf, out w)) return w;
+                  return null;
+                };
+                Func<string, string> Norm = s => s == null ? "" : Regex.Replace(s.Trim(), @"\s+", " ");
+                Func<string, string> Hex = s => {
+                  using (var h = SHA256.Create())
+                    return string.Concat(h.ComputeHash(Encoding.UTF8.GetBytes(s)).Select(b => b.ToString("x2"))).Substring(0, 20);
+                };
+
+                var outRows = new List<Dictionary<string, JsonElement>>();
+                var keys = new List<string>();
+                var refs = new List<string>();
+                var refSet = new HashSet<string>(StringComparer.Ordinal);
+                var invalid = new List<Dictionary<string, object>>();
+                var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+                var list = (rows ?? new object[0]).Select(El).ToList();
+                for (int i = 0; i < list.Count; i++) {
+                  var r = list[i]; var rowNo = i + 2;
+                  if (r.ValueKind != JsonValueKind.Object) { invalid.Add(new Dictionary<string, object> { { "row", rowNo }, { "reason", "row could not be read" } }); continue; }
+                  var bdS = Str(Prop(r, "bookingDate")); var day = Day(bdS); var amt = Num(Prop(r, "amount"));
+                  string reason = null;
+                  if (bdS == null) reason = "booking date (Buchungsdatum) missing";
+                  else if (day == null) reason = "booking date (Buchungsdatum) '" + bdS + "' is not a date";
+                  else if (amt == null) reason = "amount (Betrag) missing or not a number";
+                  if (reason != null) { invalid.Add(new Dictionary<string, object> { { "row", rowNo }, { "reason", reason } }); continue; }
+
+                  var reference = Str(Prop(r, "transactionId")) ?? "";
+                  var iban = Regex.Replace(Str(Prop(r, "ownerIban")) ?? "", @"\s+", "").ToUpperInvariant();
+                  var cents = decimal.Round(amt.Value * 100m, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture);
+                  var purpose = Norm(Str(Prop(r, "purpose")));
+                  var baseKey = string.Join("|", iban, reference, day, cents, purpose);
+                  int ord; seen.TryGetValue(baseKey, out ord); ord++; seen[baseKey] = ord;
+                  var id = "BANKCSV-" + Hex(baseKey) + "-" + ord.ToString(CultureInfo.InvariantCulture);
+
+                  var row = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                  foreach (var p in r.EnumerateObject()) row[p.Name] = p.Value.Clone();
+                  row["transactionId"] = El(id);
+                  row["reference"] = El(reference);
+                  // The bank reference is no longer the TransactionId; it is kept as
+                  // AccountServicerReference (read by the camt.053 export and the BMD handover).
+                  // Absent when the row has none, so CreateUpdateInfo@1 skips the attribute.
+                  if (reference.Length > 0) row["accountServicerReference"] = El(reference);
+                  row["cents"] = El(cents);
+                  row["normPurpose"] = El(purpose);
+                  row["row"] = El(rowNo);
+                  outRows.Add(row); keys.Add(id);
+                  if (reference.Length > 0 && refSet.Add(reference)) refs.Add(reference);
+                }
+                return JsonSerializer.Serialize(new Dictionary<string, object> {
+                  { "total", list.Count }, { "validCount", outRows.Count }, { "rows", outRows },
+                  { "keys", keys }, { "refs", refs }, { "refCount", refs.Count },
+                  { "invalid", invalid.Take(50).ToList() }, { "invalidCount", invalid.Count } });
+            - type: WriteJson@1
+              description: Parse the keyed rows
+              targetPath: $.bc
+              jsonStringPath: $.bcJson
+            - type: SetPrimitiveValue@1
+              description: Release the raw rows and the row string
+              targetPath: $.csvRows
+              value: ""
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.bcJson
+              value: ""
+              valueType: String
+            - type: WriteJson@1
+              description: No existing transactions unless the lookup finds some
+              targetPath: $.bcExisting
+              jsonString: '{"Items":[],"TotalCount":0}'
+            - type: WriteJson@1
+              description: No legacy transactions unless the lookup finds some
+              targetPath: $.bcLegacy
+              jsonString: '{"Items":[],"TotalCount":0}'
+            - type: If@1
+              description: Valid rows - look up the ones imported before under the new key (one query for the whole file)
+              path: $.bc.validCount
+              operator: GreaterThan
+              value: 0
+              valueType: Int64
+              transformations:
+                - type: GetRtEntitiesByType@1
+                  description: Existing BankTransactions with one of this file's TransactionIds
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  targetPath: $.bcExisting
+                  take: 10000
+                  fieldFilters:
+                    - attributePath: TransactionId
+                      operator: In
+                      comparisonValuePath: $.bc.keys
+            - type: If@1
+              description: Rows with a Buchungsreferenz - look up transactions imported before AB#8646 under the reference alone
+              path: $.bc.refCount
+              operator: GreaterThan
+              value: 0
+              valueType: Int64
+              transformations:
+                - type: GetRtEntitiesByType@1
+                  description: Legacy BankTransactions whose TransactionId is one of this file's references
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  targetPath: $.bcLegacy
+                  take: 10000
+                  fieldFilters:
+                    - attributePath: TransactionId
+                      operator: In
+                      comparisonValuePath: $.bc.refs
+            - type: ExecuteCSharp@1
+              description: AB#8646 Bank CSV resolve - new rows, duplicates and legacy reference keys
+              timeoutMs: 30000
+              usings:
+                - System
+                - System.Linq
+                - System.Text.Json
+                - System.Text.RegularExpressions
+                - System.Collections.Generic
+                - System.Globalization
+              returnType: String
+              arguments:
+                - name: rows
+                  valuePath: $.bc.rows
+                  dataType: RecordArray
+                - name: existing
+                  valuePath: $.bcExisting.Items
+                  dataType: RecordArray
+                - name: legacy
+                  valuePath: $.bcLegacy.Items
+                  dataType: RecordArray
+              targetPath: $.bcResolvedJson
+              code: |
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e => {
+                  var s = e.ValueKind == JsonValueKind.String ? e.GetString()
+                    : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null : e.ToString();
+                  if (s == null) return null; s = s.Trim(); return s.Length == 0 ? null : s;
+                };
+                Func<string, string> Norm = s => s == null ? "" : Regex.Replace(s.Trim(), @"\s+", " ");
+                Func<JsonElement, string> Cents = e => {
+                  decimal v;
+                  if (e.ValueKind == JsonValueKind.Number) { if (!e.TryGetDecimal(out v)) v = (decimal)e.GetDouble(); }
+                  else if (!decimal.TryParse(Str(e) ?? "", NumberStyles.Float, CultureInfo.InvariantCulture, out v)) return null;
+                  return decimal.Round(v * 100m, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture);
+                };
+                Func<JsonElement, string> TxId = e => Str(Prop(Prop(e, "Attributes"), "TransactionId"));
+
+                // Keys imported since AB#8646.
+                var have = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var o in existing ?? new object[0]) { var id = TxId(El(o)); if (id != null) have.Add(id); }
+                // Transactions imported before AB#8646: TransactionId = Buchungsreferenz, one per reference.
+                var legacyByRef = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var o in legacy ?? new object[0]) {
+                  var e = El(o); var id = TxId(e);
+                  if (id != null && !legacyByRef.ContainsKey(id)) legacyByRef[id] = Prop(e, "Attributes");
+                }
+
+                var list = (rows ?? new object[0]).Select(El).ToList();
+                var legacyRows = new HashSet<int>();
+                var groups = list.Select((r, i) => new { r, i }).GroupBy(x => Str(Prop(x.r, "reference")) ?? "", StringComparer.Ordinal);
+                foreach (var g in groups) {
+                  JsonElement la;
+                  if (g.Key.Length == 0 || !legacyByRef.TryGetValue(g.Key, out la)) continue;
+                  // The legacy transaction stands for exactly one row of its reference group: the row
+                  // with its amount and purpose, else its amount, else the first row (the old import
+                  // inserted the first row of the file and merged the rest into it).
+                  var cand = g.Where(x => !have.Contains(Str(Prop(x.r, "transactionId")) ?? "")).ToList();
+                  if (cand.Count == 0) continue;
+                  var lc = Cents(Prop(la, "Amount")); var lp = Norm(Str(Prop(la, "Purpose")));
+                  var pick = cand.FirstOrDefault(x => lc != null && Str(Prop(x.r, "cents")) == lc && Norm(Str(Prop(x.r, "normPurpose"))) == lp)
+                    ?? cand.FirstOrDefault(x => lc != null && Str(Prop(x.r, "cents")) == lc)
+                    ?? cand[0];
+                  legacyRows.Add(pick.i);
+                }
+
+                var insert = new List<JsonElement>();
+                for (int i = 0; i < list.Count; i++) {
+                  var key = Str(Prop(list[i], "transactionId")) ?? "";
+                  if (have.Contains(key) || legacyRows.Contains(i)) continue;
+                  insert.Add(list[i]);
+                }
+                return JsonSerializer.Serialize(new Dictionary<string, object> {
+                  { "insert", insert }, { "imported", insert.Count },
+                  { "duplicates", list.Count - insert.Count }, { "legacyMatched", legacyRows.Count } });
+            - type: WriteJson@1
+              description: Parse the rows to insert and the counts
+              targetPath: $.bcResolved
+              jsonStringPath: $.bcResolvedJson
+            - type: SetPrimitiveValue@1
+              description: Release the resolve string and the keyed rows
+              targetPath: $.bcResolvedJson
+              value: ""
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.bc.rows
+              value: ""
+              valueType: String
+            - type: ForEach@1
+              description: Insert one BankTransaction per new CSV row (idempotent by TransactionId)
+              iterationPath: $.bcResolved.insert
+              targetPath: $._updateItems
+              targetValueKind: Simple
+              targetValueWriteMode: Overwrite
+              maxDegreeOfParallelism: 1
+              transformations:
+                - type: GetOrCreateRtEntitiesByType@1
+                  description: Resolve the existing BankTransaction by TransactionId or generate a new id
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  fieldFilters:
+                    - attributePath: TransactionId
+                      operator: Equals
+                      comparisonValuePath: $.key.transactionId
+                  rtIdTargetPath: $._txRtId
+                  ckTypeIdTargetPath: $._txCkTypeId
+                  modOperationPath: $._txModOp
+                - type: If@1
+                  description: Only insert new transactions — re-importing the same CSV is a no-op
+                  path: $._txModOp
+                  operator: Equals
+                  value: 0
+                  valueType: Enum
+                  transformations:
+                    # AB#5091: card bookings print the DATE OF THE PURCHASE in the purpose as
+                    # "K<n> dd.mm." - e.g. "E-COMM 180,00 US K2 18.07. 06:37 ANTHROPIC* CLAUDE SUB"
+                    # or "POS 59,69 AT K1 15.07. 12:01 SPAR 2361" - while the BOOKING date is 1-3
+                    # days later. That purchase date is the invoice date of the receipt, so the
+                    # matcher uses it as a first-class key; persist it here instead of re-parsing
+                    # the purpose in every pass. The year comes from the booking date with a
+                    # rollover at the turn of the year (card month 12 + booking month 1 => previous
+                    # year, card month 1 + booking month 12 => next year). The helper returns null
+                    # when the pattern is absent or the day/month is malformed; the If@1 below then
+                    # leaves $.key._cardTxDateOk ABSENT, and CreateUpdateInfo@1 silently skips an
+                    # attribute whose valuePath does not exist - which is what keeps the optional
+                    # attribute unwritten instead of written as null.
+                    # The code is byte-identical in finapi.yaml, csv-transaction-import.yaml (both
+                    # write points) and camt-053-import.yaml - keep it that way.
+                    - type: ExecuteCSharp@1
+                      description: Card transaction date parsed from the purpose ("K<n> dd.mm."), null when absent
+                      code: 'if (string.IsNullOrWhiteSpace(purpose) || string.IsNullOrWhiteSpace(bookingDate)) return null; var m = Regex.Match(purpose, @"\bK\d\s+(\d{2})\.(\d{2})\."); if (!m.Success) return null; int cd; int cm; if (!int.TryParse(m.Groups[1].Value, out cd) || !int.TryParse(m.Groups[2].Value, out cm)) return null; if (cm < 1 || cm > 12 || cd < 1 || cd > 31) return null; var st = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal; DateTime b; if (!DateTime.TryParse(bookingDate, CultureInfo.InvariantCulture, st, out b)) return null; var y = b.Year; if (cm == 12 && b.Month == 1) y = y - 1; else if (cm == 1 && b.Month == 12) y = y + 1; if (cd > DateTime.DaysInMonth(y, cm)) return null; return new DateTime(y, cm, cd, 0, 0, 0, DateTimeKind.Utc).ToString("yyyy-MM-dd") + "T00:00:00Z";'
+                      usings:
+                        - System
+                        - System.Globalization
+                        - System.Text.RegularExpressions
+                      returnType: String
+                      arguments:
+                        - name: purpose
+                          valuePath: $.key.purpose
+                          dataType: String
+                        - name: bookingDate
+                          valuePath: $.key.bookingDate
+                          dataType: String
+                      targetPath: $.key._cardTxDate
+                    - type: If@1
+                      description: Publish the parsed card date only when there is one (CardTransactionDate is optional)
+                      path: $.key._cardTxDate
+                      operator: RegexMatch
+                      value: .+
+                      valueType: String
+                      transformations:
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.key._cardTxDateOk
+                          valuePath: $.key._cardTxDate
+                          valueType: String
+                    - type: SetPrimitiveValue@1
+                      description: Default direction Credit (incoming)
+                      targetPath: $._direction
+                      value: 0
+                      valueType: Int
+                    - type: If@1
+                      description: Negative amount means Debit (outgoing)
+                      path: $.key.amount
+                      operator: LessThan
+                      value: 0
+                      valueType: Double
+                      transformations:
+                        - type: SetPrimitiveValue@1
+                          targetPath: $._direction
+                          value: 1
+                          valueType: Int
+                    - type: GetRtEntitiesByType@1
+                      description: Find the BankAccount by the CSV owner IBAN
+                      ckTypeId: Basic.Accounting/BankAccount
+                      targetPath: $._account
+                      take: 1
+                      fieldFilters:
+                        - attributePath: Iban
+                          operator: Equals
+                          comparisonValuePath: $.key.ownerIban
+                    - type: CreateUpdateInfo@1
+                      targetPath: $._txUpdate
+                      targetValueKind: Array
+                      targetValueWriteMode: Append
+                      updateKind: Insert
+                      ckTypeId: Basic.Accounting/BankTransaction
+                      rtIdPath: $._txRtId
+                      rtWellKnownNamePath: $.key.transactionId
+                      attributeUpdates:
+                        - attributeName: TransactionId
+                          attributeValueType: String
+                          valuePath: $.key.transactionId
+                        - attributeName: AccountServicerReference
+                          attributeValueType: String
+                          valuePath: $.key.accountServicerReference
+                        - attributeName: Amount
+                          attributeValueType: Double
+                          valuePath: $.key.amount
+                        - attributeName: Currency
+                          attributeValueType: String
+                          valuePath: $.key.currency
+                        - attributeName: BookingDate
+                          attributeValueType: DateTime
+                          valuePath: $.key.bookingDate
+                        - attributeName: ValueDate
+                          attributeValueType: DateTime
+                          valuePath: $.key.valueDate
+                        - attributeName: Purpose
+                          attributeValueType: String
+                          valuePath: $.key.purpose
+                        - attributeName: CardTransactionDate
+                          attributeValueType: DateTime
+                          valuePath: $.key._cardTxDateOk
+                        - attributeName: CounterpartName
+                          attributeValueType: String
+                          valuePath: $.key.counterpartName
+                        - attributeName: CounterpartIban
+                          attributeValueType: String
+                          valuePath: $.key.counterpartIban
+                        - attributeName: CounterpartBic
+                          attributeValueType: String
+                          valuePath: $.key.counterpartBic
+                        - attributeName: PaymentReference
+                          attributeValueType: String
+                          valuePath: $.key.paymentReference
+                        - attributeName: MandateReference
+                          attributeValueType: String
+                          valuePath: $.key.mandateReference
+                        - attributeName: CreditorId
+                          attributeValueType: String
+                          valuePath: $.key.creditorId
+                        - attributeName: Direction
+                          attributeValueType: Int
+                          valuePath: $._direction
+                        - attributeName: MatchState
+                          attributeValueType: Enum
+                          value: Unreviewed
+                    - type: If@1
+                      description: Link the transaction to its bank account when known
+                      path: $._account.TotalCount
+                      operator: GreaterThan
+                      value: 0
+                      valueType: Int64
+                      transformations:
+                        - type: CreateAssociationUpdate@1
+                          description: BankTransaction -> BankAccount via ParentChild
+                          targetPath: $._assocUpdate
+                          targetValueKind: Array
+                          targetValueWriteMode: Append
+                          updateKind: Create
+                          originRtIdPath: $._txRtId
+                          originCkTypeId: Basic.Accounting/BankTransaction
+                          targetRtIdPath: $._account.Items[0].RtId
+                          targetCkTypeId: Basic.Accounting/BankAccount
+                          associationRoleId: System/ParentChild
+                    - type: ApplyChanges@2
+                      description: Persist transaction and association
+                      entityUpdatesPath: $._txUpdate
+                      associationUpdatesPath: $._assocUpdate
+            # Security: the HTTP response body is the whole data context. Reduce
+            # it to the counts so it can never echo the caller's request
+            # headers/Authorization or the raw uploaded CSV.
+            - type: SetPrimitiveValue@1
+              targetPath: $.done
+              value: true
+              valueType: Boolean
+            - type: SetPrimitiveValue@1
+              description: The bank CSV carries no account balance - the stored BankAccount balance is not updated (AB#8646)
+              targetPath: $.balanceUpdated
+              value: false
+              valueType: Boolean
+            - type: SelectByPath@1
+              description: Counts and the malformed rows to the top level of the response
+              selectPath:
+                - path: $.bcResolved.imported
+                  targetPath: $.imported
+                - path: $.bcResolved.duplicates
+                  targetPath: $.duplicates
+                - path: $.bc.invalidCount
+                  targetPath: $.errors
+                - path: $.bc.invalid
+                  targetPath: $.errorRows
+            - type: Project@1
+              clear: true
+              fields:
+                - path: $.done
+                  inclusion: true
+                - path: $.imported
+                  inclusion: true
+                - path: $.duplicates
+                  inclusion: true
+                - path: $.errors
+                  inclusion: true
+                - path: $.errorRows
+                  inclusion: true
+                - path: $.balanceUpdated
+                  inclusion: true
+  # PayPal activity CSV import (AB#4459, fixed AB#4593): PayPal exports have a
+  # completely different shape than the Austrian bank CSV above — UTF-8 with
+  # BOM, columns Datum/Name/Typ/Status/Brutto/Gebühr/Netto/Transaktionscode/
+  # "Auswirkung auf Guthaben", and both an authorization hold ("Allgemeine
+  # Autorisierung", Memo) and a balancing credit-card funding counter-row
+  # ("Allgemeine Gutschrift auf Kreditkarte", Haben) next to almost every
+  # payment. Only rows whose "Auswirkung auf Guthaben" is Soll (a real balance
+  # debit) and completed are imported — this excludes the Memo authorization
+  # holds (which would duplicate each payment) and Haben credits; the currency-
+  # conversion debit legs are excluded by type. The amount comes from Brutto
+  # (NOT "Betrag", which does not exist in this export). The PayPal account
+  # carries no IBAN, so the target BankAccount rtId is passed by the frontend
+  # as the multipart form field `accountRtId` (the ParentChild association is
+  # mandatory — rows without it would fail).
+  - rtId: 67d4a2f0b2e4d8c3a1f00052
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # AB#7800: runs as the blueprint pipeline identity (ServiceAccountConfig, AccountingManagement) instead of
+      # the adapter account octo-pipeline-sa-*; a pipeline is redeployed for a Uses edge to take effect.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: 67d4a2f0b2e4d8c3a1f00050
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: PayPal CSV Transaction Import Pipeline
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: >-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /importPayPalCsvTransactions
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+          transformations:
+            - type: ImportFromCsv@1
+              description: Parse uploaded PayPal activity CSV (UTF-8, German date/number format)
+              fileIndex: 0
+              delimiter: ","
+              encoding: utf-8
+              hasHeaderRow: true
+              targetPath: $.csvRows
+              targetValueWriteMode: Overwrite
+              targetValueKind: Simple
+              documentMode: Extend
+              columnMappings:
+                - sourceColumn: Datum
+                  targetProperty: bookingDate
+                  dataType: DateTime
+                  dateFormat: dd.MM.yyyy
+                - sourceColumn: Name
+                  targetProperty: counterpartName
+                  dataType: String
+                - sourceColumn: Typ
+                  targetProperty: paymentType
+                  dataType: String
+                - sourceColumn: Status
+                  targetProperty: status
+                  dataType: String
+                - sourceColumn: "Währung"
+                  targetProperty: currency
+                  dataType: String
+                # PayPal activity exports name the transaction amount "Brutto"
+                # (alongside "Gebühr"/"Netto"), NOT "Betrag" (AB#4593). On
+                # outgoing payments Gebühr is 0, so Brutto is the full cash
+                # impact. A wrong column name is only a warning in ImportFromCsv
+                # (the mapping is skipped), so mapping "Betrag" left amount null
+                # and every row was filtered out — a silent zero-row import.
+                - sourceColumn: Brutto
+                  targetProperty: amount
+                  dataType: Double
+                  numberCulture: de-AT
+                # "Auswirkung auf Guthaben" = impact on balance: Soll (debit),
+                # Haben (credit), Memo (authorization hold — no cash movement).
+                # Only Soll rows are real payments; the Memo "Allgemeine
+                # Autorisierung" hold mirrors each card payment and would
+                # otherwise be imported as a duplicate (AB#4593).
+                - sourceColumn: "Auswirkung auf Guthaben"
+                  targetProperty: balanceImpact
+                  dataType: String
+                - sourceColumn: Empfangsnummer
+                  targetProperty: paymentReference
+                  dataType: String
+                - sourceColumn: Transaktionscode
+                  targetProperty: transactionId
+                  dataType: String
+                - sourceColumn: Artikelbezeichnung
+                  targetProperty: transactionText
+                  dataType: String
+            - type: ForEach@1
+              description: Insert one BankTransaction per completed negative PayPal payment (idempotent by TransactionId)
+              iterationPath: $.csvRows
+              targetPath: $._rowResults
+              documentMode: Extend
+              targetValueKind: Simple
+              targetValueWriteMode: Overwrite
+              maxDegreeOfParallelism: 1
+              transformations:
+                - type: If@1
+                  description: Only completed rows
+                  path: $.key.status
+                  operator: Equals
+                  value: Abgeschlossen
+                  valueType: String
+                  transformations:
+                    - type: If@1
+                      description: Skip balancing credit-card funding rows
+                      path: $.key.paymentType
+                      operator: NotEquals
+                      value: Allgemeine Gutschrift auf Kreditkarte
+                      valueType: String
+                      transformations:
+                        - type: If@1
+                          description: Skip currency conversion pairs
+                          path: $.key.paymentType
+                          operator: NotEquals
+                          value: "Allgemeine Währungsumrechnung"
+                          valueType: String
+                          transformations:
+                            - type: If@1
+                              description: Only real balance debits (Soll) — excludes Memo authorization holds that duplicate each payment and Haben credits (AB#4593)
+                              path: $.key.balanceImpact
+                              operator: Equals
+                              value: Soll
+                              valueType: String
+                              transformations:
+                                - type: GetOrCreateRtEntitiesByType@1
+                                  description: Resolve the existing BankTransaction by TransactionId or generate a new id
+                                  ckTypeId: Basic.Accounting/BankTransaction
+                                  fieldFilters:
+                                    - attributePath: TransactionId
+                                      operator: Equals
+                                      comparisonValuePath: $.key.transactionId
+                                  rtIdTargetPath: $._txRtId
+                                  ckTypeIdTargetPath: $._txCkTypeId
+                                  modOperationPath: $._txModOp
+                                - type: If@1
+                                  description: Only insert new transactions — re-importing the same CSV is a no-op
+                                  path: $._txModOp
+                                  operator: Equals
+                                  value: 0
+                                  valueType: Enum
+                                  transformations:
+                                    # AB#5091: card bookings print the DATE OF THE PURCHASE in the purpose as
+                                    # "K<n> dd.mm." - e.g. "E-COMM 180,00 US K2 18.07. 06:37 ANTHROPIC* CLAUDE SUB"
+                                    # or "POS 59,69 AT K1 15.07. 12:01 SPAR 2361" - while the BOOKING date is 1-3
+                                    # days later. That purchase date is the invoice date of the receipt, so the
+                                    # matcher uses it as a first-class key; persist it here instead of re-parsing
+                                    # the purpose in every pass. The year comes from the booking date with a
+                                    # rollover at the turn of the year (card month 12 + booking month 1 => previous
+                                    # year, card month 1 + booking month 12 => next year). The helper returns null
+                                    # when the pattern is absent or the day/month is malformed; the If@1 below then
+                                    # leaves $.key._cardTxDateOk ABSENT, and CreateUpdateInfo@1 silently skips an
+                                    # attribute whose valuePath does not exist - which is what keeps the optional
+                                    # attribute unwritten instead of written as null.
+                                    # The code is byte-identical in finapi.yaml, csv-transaction-import.yaml (both
+                                    # write points) and camt-053-import.yaml - keep it that way.
+                                    - type: ExecuteCSharp@1
+                                      description: Card transaction date parsed from the purpose ("K<n> dd.mm."), null when absent
+                                      code: 'if (string.IsNullOrWhiteSpace(purpose) || string.IsNullOrWhiteSpace(bookingDate)) return null; var m = Regex.Match(purpose, @"\bK\d\s+(\d{2})\.(\d{2})\."); if (!m.Success) return null; int cd; int cm; if (!int.TryParse(m.Groups[1].Value, out cd) || !int.TryParse(m.Groups[2].Value, out cm)) return null; if (cm < 1 || cm > 12 || cd < 1 || cd > 31) return null; var st = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal; DateTime b; if (!DateTime.TryParse(bookingDate, CultureInfo.InvariantCulture, st, out b)) return null; var y = b.Year; if (cm == 12 && b.Month == 1) y = y - 1; else if (cm == 1 && b.Month == 12) y = y + 1; if (cd > DateTime.DaysInMonth(y, cm)) return null; return new DateTime(y, cm, cd, 0, 0, 0, DateTimeKind.Utc).ToString("yyyy-MM-dd") + "T00:00:00Z";'
+                                      usings:
+                                        - System
+                                        - System.Globalization
+                                        - System.Text.RegularExpressions
+                                      returnType: String
+                                      arguments:
+                                        - name: purpose
+                                          valuePath: $.key.paymentType
+                                          dataType: String
+                                        - name: bookingDate
+                                          valuePath: $.key.bookingDate
+                                          dataType: String
+                                      targetPath: $.key._cardTxDate
+                                    - type: If@1
+                                      description: Publish the parsed card date only when there is one (CardTransactionDate is optional)
+                                      path: $.key._cardTxDate
+                                      operator: RegexMatch
+                                      value: .+
+                                      valueType: String
+                                      transformations:
+                                        - type: SetPrimitiveValue@1
+                                          targetPath: $.key._cardTxDateOk
+                                          valuePath: $.key._cardTxDate
+                                          valueType: String
+                                    - type: CreateUpdateInfo@1
+                                      targetPath: $._txUpdate
+                                      targetValueKind: Array
+                                      targetValueWriteMode: Append
+                                      updateKind: Insert
+                                      ckTypeId: Basic.Accounting/BankTransaction
+                                      rtIdPath: $._txRtId
+                                      rtWellKnownNamePath: $.key.transactionId
+                                      attributeUpdates:
+                                        - attributeName: TransactionId
+                                          attributeValueType: String
+                                          valuePath: $.key.transactionId
+                                        - attributeName: Amount
+                                          attributeValueType: Double
+                                          valuePath: $.key.amount
+                                        - attributeName: Currency
+                                          attributeValueType: String
+                                          valuePath: $.key.currency
+                                        - attributeName: BookingDate
+                                          attributeValueType: DateTime
+                                          valuePath: $.key.bookingDate
+                                        - attributeName: ValueDate
+                                          attributeValueType: DateTime
+                                          valuePath: $.key.bookingDate
+                                        - attributeName: Purpose
+                                          attributeValueType: String
+                                          valuePath: $.key.paymentType
+                                        - attributeName: CardTransactionDate
+                                          attributeValueType: DateTime
+                                          valuePath: $.key._cardTxDateOk
+                                        - attributeName: TransactionText
+                                          attributeValueType: String
+                                          valuePath: $.key.transactionText
+                                        - attributeName: CounterpartName
+                                          attributeValueType: String
+                                          valuePath: $.key.counterpartName
+                                        - attributeName: PaymentReference
+                                          attributeValueType: String
+                                          valuePath: $.key.paymentReference
+                                        - attributeName: Direction
+                                          attributeValueType: Int
+                                          value: 1
+                                        - attributeName: MatchState
+                                          attributeValueType: Enum
+                                          value: Unreviewed
+                                    - type: CreateAssociationUpdate@1
+                                      description: BankTransaction -> BankAccount selected in the import dialog
+                                      targetPath: $._assocUpdate
+                                      targetValueKind: Array
+                                      targetValueWriteMode: Append
+                                      updateKind: Create
+                                      originRtIdPath: $._txRtId
+                                      originCkTypeId: Basic.Accounting/BankTransaction
+                                      targetRtIdPath: $.full.formData.accountRtId
+                                      targetCkTypeId: Basic.Accounting/BankAccount
+                                      associationRoleId: System/ParentChild
+                                    - type: ApplyChanges@2
+                                      description: Persist transaction and association
+                                      entityUpdatesPath: $._txUpdate
+                                      associationUpdatesPath: $._assocUpdate
+            # Security: the HTTP response body is the whole data context. Reduce
+            # it to a minimal acknowledgement so it can never echo the caller's
+            # request headers/Authorization or the raw uploaded CSV.
+            - type: SetPrimitiveValue@1
+              targetPath: $.done
+              value: true
+              valueType: Boolean
+            - type: Project@1
+              clear: true
+              fields:
+                - path: $.done
+                  inclusion: true
+  # PayLife card CSV import (AB#8644): the myPayLife portal ("Meine Transaktionen")
+  # exports the card transactions of one card as UTF-8 with BOM, ';'-delimited,
+  # CRLF, header
+  #   Buchungsdatum;Umsatzdatum;Abrechnungsdatum;Buchungstext;Kartennummer;
+  #   Fremdwährung;Betrag in Fremdwährung;Wechselkurs;Währung;Betrag in EUR
+  # ISO dates (yyyy-MM-dd), German decimals ("-19,14", "1,10723"), a purchase is
+  # NEGATIVE and a credit (refund, payment received) positive. Abrechnungsdatum is
+  # "Offen" until the monthly statement settles the row and a date afterwards.
+  # The card number is masked (6 digits, 6 X, 4 digits). A foreign-currency purchase
+  # carries the original amount (negative), its currency and the rate (foreign
+  # units per EUR); the exchange handling fee is a SEPARATE row
+  # ("MANIPULATIONSENTGELT"). finAPI does not integrate PayLife (2026-11-09), so this
+  # is the only feed of the card account.
+  #
+  # Open rows are imported too (AB#10906, before that skipped by AB#10264): a row with
+  # Abrechnungsdatum "Offen" becomes a BankTransaction with BookingStatus PENDING and the
+  # same field mapping as a settled row (booking date = Buchungsdatum, or Umsatzdatum while
+  # the open row has none). It takes part in matching, clarification and booking like any
+  # other transaction, but the camt.053 export and the BMD handover leave every PENDING
+  # transaction out until it is BOOKED (a handover is final; amount and date can still change).
+  #
+  # Pending key (AB#10906), stored in TransactionId while the row is open and in
+  # AccountServicerReference for good (an existing free attribute, no Basic.Accounting change):
+  #   PAYLIFE-OPEN-<last 4>-<Umsatzdatum yyyyMMdd>-<first 20 hex of SHA-256 over
+  #   last 4 | Umsatzdatum | Buchungstext | EUR cents>-<ordinal among identical rows of the
+  #   file, open and settled together>
+  # It is 49 characters long on purpose: the exports use an AccountServicerReference only up
+  # to 35 characters and otherwise derive the reference from TransactionId, as before.
+  #
+  # Reconciliation (node "AB#10906 PayLife reconcile", one pass over three lookups: settled
+  # keys, pending keys, every PENDING transaction):
+  #   1. a settled row whose settled key is known: already known (no change);
+  #   2. a row whose pending key is known: an open transaction is settled IN PLACE by a settled
+  #      row (same rtId -> BOOKED, settled TransactionId, booking date, Abrechnungsdatum as
+  #      StatementReference, EUR amount, rate and text updated; matches, category, MatchState
+  #      and the pending key stay) or refreshed by an open row; a BOOKED one is already known;
+  #   3. otherwise, among the unclaimed open transactions of the same card and Umsatzdatum:
+  #      same original amount and currency (foreign-currency row) or same EUR amount (EUR
+  #      row), Buchungstext may differ - exactly one candidate settles (or refreshes); several
+  #      never merge: the row is imported new and the row and every candidate get the open
+  #      clarification "PayLife: possible duplicate of open card transaction";
+  #   4. an open transaction of a card whose Umsatzdatum range the file covers, that no row
+  #      matched, gets the open clarification "PayLife: open card transaction no longer in
+  #      export" - it keeps its matches and stays out of the exports. NOTHING is deleted by the
+  #      import; a manager removes such a transaction with POST /removePendingCardTransaction.
+  #      A malformed row never leads to that note: when the file has a malformed row of a card
+  #      (or one without readable last 4 digits), the check is skipped for that card (for every
+  #      card) in this import, and the response names it in goneCheckSkippedCards.
+  # Each note is written once (a note that already says it is left alone).
+  #
+  # The target account (AB#10264, replaces the AB#8644 account picker) is the
+  # CreditCard BankAccount whose AccountNumber ends with the last 4 digits of the
+  # row's masked Kartennummer (the account number holds the masked card number or
+  # only its last 4 digits; no CK change). Every card of the file - settled AND open rows
+  # (AB#10906) - needs exactly one such account: none or several refuse the whole file with
+  # statusCode 400 before any write. A file that is not this export is refused the same way.
+  #
+  # TransactionId (the dedup key) - the export has NO reference column, and the
+  # lesson of AB#8646 is that a non-unique reference must never be the key alone:
+  #   PAYLIFE-<first 20 hex of SHA-256 over the row content>-<ordinal>
+  # The content is booking date | purchase date | Buchungstext (trimmed, blanks
+  # collapsed) | card number | foreign currency | foreign amount in cents | EUR
+  # amount in cents. Abrechnungsdatum is deliberately NOT part of it: it changes
+  # from "Offen" to the statement date when the row is settled, and a transaction
+  # imported while still open by 3.28.0-3.36.1 must keep its key. The content is kept
+  # unchanged since AB#8644 so existing PayLife transactions are found again. The
+  # ordinal (1, 2, ...) counts SETTLED rows with the SAME content in file order, so two
+  # identical purchases on one day (two tickets at 9,90) stay two transactions,
+  # and an overlapping export, which covers whole days, numbers them the same way.
+  # Re-importing the same or an overlapping file therefore inserts nothing twice.
+  #
+  # Monthly settlement: the payment that clears the statement on the card side is
+  # the mirror of the AB#8643 debit on the current account, i.e. a transfer between
+  # own accounts and never income. A CREDIT whose Buchungstext reads like such a
+  # payment (EINZUG, LASTSCHRIFT, ZAHLUNG [DANKE|ERHALTEN|EINGANG], ZAHLUNGSEINGANG,
+  # EINZAHLUNG, UEBERWEISUNG) is imported as Ignored + ExclusionReason TRANSFER with
+  # the AB#8643 comment "Credit card settlement to own card account (auto)". Any
+  # other credit (a merchant refund) is imported as a normal Credit.
+  #
+  # Response: { done, importedSettled, importedOpen, updatedToSettled, alreadyKnown,
+  # flaggedNoLongerInExport, possibleDuplicates, imported, duplicates, settlements, errors,
+  # errorRows[], goneCheckSkippedCards[] } (imported/duplicates kept for older apps) -
+  # errorRows names the file row (header = row 1) and the reason of every row that
+  # was not imported because it is malformed (no silent drop). A refused file
+  # answers { statusCode: 400, message } in the same shape the dialog already reads.
+  # Tested by scripts/paylife_csv_import_test.py (synthetic fixture
+  # scripts/fixtures/paylife/paylife-sample.csv, same format as the real export).
+  - rtId: 67d4a2f0b2e4d8c3a1f00053
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # AB#7800: runs as the blueprint pipeline identity (ServiceAccountConfig, AccountingManagement) instead of
+      # the adapter account octo-pipeline-sa-*; a pipeline is redeployed for a Uses edge to take effect.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: 67d4a2f0b2e4d8c3a1f00050
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: PayLife CSV Transaction Import Pipeline
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: |-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /importPayLifeCsvTransactions
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+          transformations:
+            - type: WriteJson@1
+              description: No rows unless the file has data lines
+              targetPath: $.csvRows
+              jsonString: '[]'
+            - type: ImportFromCsv@1
+              description: Parse the uploaded myPayLife export (UTF-8 with BOM, semicolon, ISO dates, German decimals) - every column as text, the next node validates
+              fileIndex: 0
+              delimiter: ";"
+              encoding: utf-8
+              hasHeaderRow: true
+              targetPath: $.csvRows
+              targetValueWriteMode: Overwrite
+              targetValueKind: Simple
+              documentMode: Extend
+              columnMappings:
+                - sourceColumn: Buchungsdatum
+                  targetProperty: bookingDate
+                  dataType: String
+                - sourceColumn: Umsatzdatum
+                  targetProperty: purchaseDate
+                  dataType: String
+                - sourceColumn: Abrechnungsdatum
+                  targetProperty: settlementDate
+                  dataType: String
+                - sourceColumn: Buchungstext
+                  targetProperty: text
+                  dataType: String
+                - sourceColumn: Kartennummer
+                  targetProperty: card
+                  dataType: String
+                - sourceColumn: "Fremdwährung"
+                  targetProperty: fxCurrency
+                  dataType: String
+                - sourceColumn: "Betrag in Fremdwährung"
+                  targetProperty: fxAmount
+                  dataType: String
+                - sourceColumn: Wechselkurs
+                  targetProperty: fxRate
+                  dataType: String
+                - sourceColumn: "Währung"
+                  targetProperty: currency
+                  dataType: String
+                - sourceColumn: Betrag in EUR
+                  targetProperty: amountEur
+                  dataType: String
+            - type: GetRtEntitiesByType@1
+              description: AB#10264 Load the tenant's bank accounts - the card account is found by the last 4 digits of the card number
+              ckTypeId: Basic.Accounting/BankAccount
+              targetPath: $.plAccts
+              take: 1000
+            # AB#8644: tested by scripts/paylife_csv_import_test.py through
+            # scripts/extraction-check-harness (the node is located by this description).
+            - type: ExecuteCSharp@1
+              description: AB#8644 PayLife rows - validate, normalise and key every row
+              timeoutMs: 30000
+              usings:
+                - System
+                - System.Linq
+                - System.Text
+                - System.Text.Json
+                - System.Text.RegularExpressions
+                - System.Collections.Generic
+                - System.Globalization
+                - System.Security.Cryptography
+              returnType: String
+              arguments:
+                - name: rows
+                  valuePath: $.csvRows
+                  dataType: RecordArray
+                - name: accounts
+                  valuePath: $.plAccts.Items
+                  dataType: RecordArray
+              targetPath: $.plJson
+              code: |
+                var styles = DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal;
+                var nf = new NumberFormatInfo { NumberDecimalSeparator = ",", NumberGroupSeparator = "." };
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e => {
+                  var s = e.ValueKind == JsonValueKind.String ? e.GetString()
+                    : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null : e.ToString();
+                  if (s == null) return null; s = s.Trim(); return s.Length == 0 ? null : s;
+                };
+                Func<string, DateTime?> Day = s => {
+                  DateTime d;
+                  if (s != null && DateTime.TryParseExact(s, new[] { "yyyy-MM-dd", "dd.MM.yyyy", "d.M.yyyy" },
+                      CultureInfo.InvariantCulture, styles, out d)) return d;
+                  return null;
+                };
+                Func<string, decimal?> Num = s => {
+                  if (s == null) return null; decimal v;
+                  var t = s.Replace(" ", "").Replace(" ", "");
+                  if (decimal.TryParse(t, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowThousands, nf, out v)) return v;
+                  return null;
+                };
+                Func<DateTime, string> Iso = d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "T00:00:00Z";
+                Func<string, string> Hex = s => {
+                  using (var h = SHA256.Create())
+                    return string.Concat(h.ComputeHash(Encoding.UTF8.GetBytes(s)).Select(b => b.ToString("x2"))).Substring(0, 20);
+                };
+                var settleRe = new Regex(@"\b(EINZUG\w*|LASTSCHRIFT|ZAHLUNG(\s+(DANKE|ERHALTEN|EINGANG))?|ZAHLUNGSEINGANG|EINZAHLUNG|UEBERWEISUNG|ÜBERWEISUNG)\b",
+                  RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                Func<JsonElement, bool> IsOpen = r => string.Equals(Str(Prop(r, "settlementDate")), "Offen", StringComparison.OrdinalIgnoreCase);
+
+                var outRows = new List<Dictionary<string, object>>();
+                var keys = new List<string>();
+                var pendingKeys = new List<string>();
+                var settlementKeys = new List<string>();
+                var invalid = new List<Dictionary<string, object>>();
+                var range = new Dictionary<string, DateTime[]>(StringComparer.Ordinal);
+                // AB#10906: the cards with a malformed row. A malformed row may be an open transaction that is still
+                // in the export, so the "no longer in export" check is skipped for its card in this import; a
+                // malformed row without readable last 4 digits skips it for every card of the file.
+                var malformedCards = new HashSet<string>(StringComparer.Ordinal);
+                bool malformedWithoutCard = false;
+                string error = "";
+
+                var list = (rows ?? new object[0]).Select(El).ToList();
+                if (list.Count > 0 && !list.Any(r => (Str(Prop(r, "bookingDate")) != null || Str(Prop(r, "purchaseDate")) != null) && Str(Prop(r, "amountEur")) != null))
+                  error = "This file is not a myPayLife transaction export (expected the semicolon-separated columns Buchungsdatum ... Betrag in EUR).";
+
+                // AB#10264: the card account is the CreditCard BankAccount whose AccountNumber ends with the
+                // last 4 digits of the masked Kartennummer ("123456XXXXXX9999" -> "9999"); the account number
+                // may hold the masked number or only the last 4 digits. AB#10906: every card of the file -
+                // settled AND open rows - needs exactly one such account; none or several refuse the whole
+                // file, nothing is written.
+                Func<string, string> Last4 = c => {
+                  if (c == null) return null;
+                  var m = Regex.Match(Regex.Replace(c, @"\s+", ""), @"(\d{4})$");
+                  return m.Success ? m.Groups[1].Value : null;
+                };
+                Func<JsonElement, bool> IsCard = a => {
+                  var at = Str(Prop(Prop(a, "Attributes"), "AccountType"));
+                  return at != null && (at == "2" || string.Equals(at, "CreditCard", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(at, "CREDIT_CARD", StringComparison.OrdinalIgnoreCase));
+                };
+                var cardAccounts = (accounts ?? new object[0]).Select(El)
+                  .Where(a => Str(Prop(a, "RtId")) != null && IsCard(a)).ToList();
+                var accountOf = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (error.Length == 0) {
+                  foreach (var l4 in list.Select(r => Last4(Str(Prop(r, "card")))).Where(x => x != null).Distinct()) {
+                    var hits = cardAccounts.Where(a => {
+                      var no = Str(Prop(Prop(a, "Attributes"), "AccountNumber"));
+                      return no != null && Regex.Replace(no, @"\s+", "").EndsWith(l4, StringComparison.Ordinal);
+                    }).ToList();
+                    if (hits.Count == 0) {
+                      error = "No credit card account for the card ending in " + l4 + ". Enter the card number (masked or its last 4 digits) as the account number of the credit card bank account, then import again. Nothing was imported.";
+                      break;
+                    }
+                    if (hits.Count > 1) {
+                      error = "Several credit card accounts match the card ending in " + l4 + " (" +
+                        string.Join(", ", hits.Select(a => Str(Prop(Prop(a, "Attributes"), "Name")) ?? Str(Prop(a, "RtId")))) +
+                        "). Keep the card number on one account only, then import again. Nothing was imported.";
+                      break;
+                    }
+                    accountOf[l4] = Str(Prop(hits[0], "RtId"));
+                  }
+                }
+
+                var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+                var seenPending = new Dictionary<string, int>(StringComparer.Ordinal);
+                int openCount = 0;
+                for (int i = 0; error.Length == 0 && i < list.Count; i++) {
+                  var r = list[i]; var rowNo = i + 2;
+                  // AB#10906: open rows (Abrechnungsdatum "Offen") are imported too, as PENDING.
+                  var open = IsOpen(r);
+                  var bdS = Str(Prop(r, "bookingDate")); var pdS = Str(Prop(r, "purchaseDate"));
+                  var text = Str(Prop(r, "text")); var card = Str(Prop(r, "card")) ?? "";
+                  var amtS = Str(Prop(r, "amountEur")); var cur = Str(Prop(r, "currency"));
+                  var fxCur = Str(Prop(r, "fxCurrency")); var fxAmtS = Str(Prop(r, "fxAmount")); var fxRate = Str(Prop(r, "fxRate"));
+                  var bd = Day(bdS); var pd = Day(pdS); var amt = Num(amtS); var l4 = Last4(card);
+                  var sd = open ? null : Day(Str(Prop(r, "settlementDate")));
+                  string reason = null;
+                  // A settled row always carries its booking date; an open row may still lack it (the purchase date stands in).
+                  if (bdS == null && (!open || pdS == null)) reason = open ? "booking date (Buchungsdatum) and purchase date (Umsatzdatum) missing" : "booking date (Buchungsdatum) missing";
+                  else if (bdS != null && bd == null) reason = "booking date (Buchungsdatum) '" + bdS + "' is not a date";
+                  else if (pdS != null && pd == null) reason = "purchase date (Umsatzdatum) '" + pdS + "' is not a date";
+                  else if (text == null) reason = "booking text (Buchungstext) missing";
+                  else if (l4 == null) reason = "card number (Kartennummer) missing or without its last 4 digits";
+                  else if (amtS == null) reason = "amount (Betrag in EUR) missing";
+                  else if (amt == null) reason = "amount (Betrag in EUR) '" + amtS + "' is not a number";
+                  else if (amt.Value == 0m) reason = "amount (Betrag in EUR) is zero";
+                  else if (cur != null && !string.Equals(cur, "EUR", StringComparison.OrdinalIgnoreCase)) reason = "currency (Währung) '" + cur + "' is not EUR";
+                  if (reason != null) {
+                    invalid.Add(new Dictionary<string, object> { { "row", rowNo }, { "reason", reason } });
+                    if (l4 != null) malformedCards.Add(l4); else malformedWithoutCard = true;
+                    continue;
+                  }
+
+                  var normText = Regex.Replace(text, @"\s+", " ");
+                  var fxAmt = Num(fxAmtS);
+                  var hasFx = fxCur != null && !string.Equals(fxCur, "EUR", StringComparison.OrdinalIgnoreCase) && fxAmt != null && fxAmt.Value != 0m;
+                  var fxCents = hasFx ? decimal.Round(fxAmt.Value * 100m).ToString("0", CultureInfo.InvariantCulture) : "";
+                  var amtCents = decimal.Round(amt.Value * 100m).ToString("0", CultureInfo.InvariantCulture);
+                  var bookDay = bd ?? pd.Value;
+                  var cardDay = pd ?? bd.Value;
+
+                  // AB#10906 pending key: card last 4 | Umsatzdatum | Buchungstext | EUR cents, ordinal among
+                  // identical rows of the file (open and settled together, file order). Stored in
+                  // AccountServicerReference and kept after settlement. 49 characters on purpose: the camt.053
+                  // export and the BMD handover take an AccountServicerReference only up to 35 characters and
+                  // otherwise derive the reference from TransactionId as before.
+                  var pendingContent = string.Join("|", l4, Iso(cardDay), normText, amtCents);
+                  int pord; seenPending.TryGetValue(pendingContent, out pord); pord++; seenPending[pendingContent] = pord;
+                  var pendingKey = "PAYLIFE-OPEN-" + l4 + "-" + cardDay.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "-" +
+                    Hex(pendingContent) + "-" + pord.ToString(CultureInfo.InvariantCulture);
+
+                  string id;
+                  if (open) {
+                    id = pendingKey;
+                    openCount++;
+                  } else {
+                    // Settled key content unchanged since AB#8644, so a transaction imported by 3.28.0+ keeps its key; the
+                    // settlement date is not part of it and the ordinal counts settled rows only.
+                    var baseKey = string.Join("|", Iso(bd.Value), pd == null ? "" : Iso(pd.Value), normText, card,
+                      hasFx ? fxCur.ToUpperInvariant() : "", fxCents, amtCents);
+                    int ord; seen.TryGetValue(baseKey, out ord); ord++; seen[baseKey] = ord;
+                    id = "PAYLIFE-" + Hex(baseKey) + "-" + ord.ToString(CultureInfo.InvariantCulture);
+                    keys.Add(id);
+                  }
+                  pendingKeys.Add(pendingKey);
+                  DateTime[] span;
+                  if (!range.TryGetValue(l4, out span)) range[l4] = new[] { cardDay, cardDay };
+                  else { if (cardDay < span[0]) span[0] = cardDay; if (cardDay > span[1]) span[1] = cardDay; }
+
+                  // The original amount goes into the purpose in the "<amount> <CUR>" form the
+                  // AB#4590 foreign-currency card pass reads, with the rate as "KURS:".
+                  var purpose = normText;
+                  if (hasFx) {
+                    purpose += " " + Math.Abs(fxAmt.Value).ToString("#,##0.00", nf) + " " + fxCur.ToUpperInvariant();
+                    var rate = Num(fxRate);
+                    if (rate != null && rate.Value != 0m) purpose += " KURS: " + fxRate;
+                  }
+                  var settlement = amt.Value > 0m && settleRe.IsMatch(normText);
+                  var row = new Dictionary<string, object> {
+                    { "transactionId", id }, { "pendingKey", pendingKey }, { "open", open },
+                    { "bookingStatus", open ? "PENDING" : "BOOKED" }, { "bookingDate", Iso(bookDay) },
+                    { "amount", amt.Value }, { "amountCents", long.Parse(amtCents, CultureInfo.InvariantCulture) },
+                    { "currency", "EUR" }, { "purpose", purpose },
+                    { "text", normText }, { "counterpartName", normText }, { "card4", l4 },
+                    { "cardDay", cardDay.ToString("yyyyMMdd", CultureInfo.InvariantCulture) },
+                    { "fxCurrency", hasFx ? fxCur.ToUpperInvariant() : "" },
+                    { "fxCents", hasFx ? Math.Abs(long.Parse(fxCents, CultureInfo.InvariantCulture)) : 0L },
+                    { "direction", amt.Value < 0m ? 1 : 0 }, { "accountRtId", accountOf[l4] },
+                    { "matchState", settlement ? "Ignored" : "Unreviewed" }, { "row", rowNo } };
+                  if (pd != null) row["cardTxDate"] = Iso(pd.Value);
+                  // The statement (Abrechnungsdatum) of a settled row; StatementReference is free on PayLife rows. The
+                  // prefix keeps the data context from reading the value as a date (a bare ISO date came back as
+                  // "11/30/2026 00:00:00" in the String attribute).
+                  if (sd != null) row["statementReference"] = "PAYLIFE " + sd.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                  if (settlement) {
+                    row["exclusionReason"] = "TRANSFER";
+                    row["matchComment"] = "Credit card settlement to own card account (auto)";
+                    settlementKeys.Add(id);
+                  }
+                  outRows.Add(row);
+                }
+                var ok = error.Length == 0;
+                return JsonSerializer.Serialize(new Dictionary<string, object> {
+                  { "error", error }, { "total", list.Count }, { "validCount", ok ? outRows.Count : 0 },
+                  { "openCount", ok ? openCount : 0 },
+                  { "rows", ok ? outRows : new List<Dictionary<string, object>>() },
+                  { "keys", ok ? keys : new List<string>() },
+                  { "pendingKeys", ok ? pendingKeys : new List<string>() },
+                  { "settlementKeys", ok ? settlementKeys : new List<string>() },
+                  { "cards", ok ? range.Select(kv => new Dictionary<string, object> {
+                      { "card4", kv.Key }, { "from", kv.Value[0].ToString("yyyyMMdd", CultureInfo.InvariantCulture) },
+                      { "to", kv.Value[1].ToString("yyyyMMdd", CultureInfo.InvariantCulture) },
+                      { "goneCheck", !malformedWithoutCard && !malformedCards.Contains(kv.Key) } }).ToList()
+                    : new List<Dictionary<string, object>>() },
+                  { "invalid", invalid.Take(50).ToList() }, { "invalidCount", invalid.Count } });
+            - type: WriteJson@1
+              description: Parse the normalised rows
+              targetPath: $.pl
+              jsonStringPath: $.plJson
+            - type: SetPrimitiveValue@1
+              description: Release the raw rows and the row string
+              targetPath: $.csvRows
+              value: ""
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.plJson
+              value: ""
+              valueType: String
+            - type: WriteJson@1
+              description: No existing transactions unless the lookup finds some
+              targetPath: $.plExisting
+              jsonString: '{"Items":[],"TotalCount":0}'
+            - type: WriteJson@1
+              description: No transactions with one of the pending keys unless the lookup finds some
+              targetPath: $.plByPending
+              jsonString: '{"Items":[],"TotalCount":0}'
+            - type: WriteJson@1
+              description: No open transactions unless the lookup finds some
+              targetPath: $.plOpen
+              jsonString: '{"Items":[],"TotalCount":0}'
+            - type: If@1
+              description: Valid rows - look up the transactions imported before (one query each for the whole file)
+              path: $.pl.validCount
+              operator: GreaterThan
+              value: 0
+              valueType: Int64
+              transformations:
+                - type: GetRtEntitiesByType@1
+                  description: Existing BankTransactions with one of this file's settled keys (TransactionId)
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  targetPath: $.plExisting
+                  take: 10000
+                  fieldFilters:
+                    - attributePath: TransactionId
+                      operator: In
+                      comparisonValuePath: $.pl.keys
+                - type: GetRtEntitiesByType@1
+                  description: AB#10906 Existing BankTransactions with one of this file's pending keys (AccountServicerReference)
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  targetPath: $.plByPending
+                  take: 10000
+                  fieldFilters:
+                    - attributePath: AccountServicerReference
+                      operator: In
+                      comparisonValuePath: $.pl.pendingKeys
+                - type: GetRtEntitiesByType@1
+                  description: AB#10906 Every open (PENDING) BankTransaction - the fallback candidates and the ones a covering export no longer contains
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  targetPath: $.plOpen
+                  take: 10000
+                  fieldFilters:
+                    - attributePath: BookingStatus
+                      operator: Equals
+                      comparisonValue: 2
+            # AB#10906: tested by scripts/paylife_csv_import_test.py through
+            # scripts/extraction-check-harness (the node is located by this description).
+            - type: ExecuteCSharp@1
+              description: AB#10906 PayLife reconcile - settle, refresh, flag and count
+              timeoutMs: 30000
+              usings:
+                - System
+                - System.Linq
+                - System.Text.Json
+                - System.Text.RegularExpressions
+                - System.Collections.Generic
+                - System.Globalization
+              returnType: String
+              arguments:
+                - name: rows
+                  valuePath: $.pl.rows
+                  dataType: RecordArray
+                - name: existing
+                  valuePath: $.plExisting.Items
+                  dataType: RecordArray
+                - name: byPending
+                  valuePath: $.plByPending.Items
+                  dataType: RecordArray
+                - name: pending
+                  valuePath: $.plOpen.Items
+                  dataType: RecordArray
+                - name: cards
+                  valuePath: $.pl.cards
+                  dataType: RecordArray
+              targetPath: $.recJson
+              code: |
+                const string DupNote = "PayLife: possible duplicate of open card transaction";
+                const string GoneNote = "PayLife: open card transaction no longer in export";
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e => {
+                  var s = e.ValueKind == JsonValueKind.String ? e.GetString()
+                    : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null : e.ToString();
+                  if (s == null) return null; s = s.Trim(); return s.Length == 0 ? null : s;
+                };
+                Func<JsonElement, bool> IsOpenRow = r => {
+                  var v = Prop(r, "open");
+                  return v.ValueKind == JsonValueKind.True || string.Equals(Str(v), "true", StringComparison.OrdinalIgnoreCase);
+                };
+                Func<JsonElement, string, long> L = (r, n) => {
+                  long x; return long.TryParse(Str(Prop(r, n)), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out x) ? x : 0L;
+                };
+                Func<JsonElement, string, string> A = (e, n) => Str(Prop(Prop(e, "Attributes"), n));
+                Func<JsonElement, string, long?> Cents = (e, n) => {
+                  var v = Prop(Prop(e, "Attributes"), n); double d;
+                  if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out d)) return (long)Math.Round(d * 100.0, MidpointRounding.AwayFromZero);
+                  if (v.ValueKind == JsonValueKind.String && double.TryParse(v.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+                    return (long)Math.Round(d * 100.0, MidpointRounding.AwayFromZero);
+                  return null;
+                };
+                // BookingStatus arrives as key (2) or name (PENDING), depending on the reader.
+                Func<JsonElement, bool> IsPending = e => {
+                  var s = A(e, "BookingStatus");
+                  return s != null && (s == "2" || string.Equals(s, "PENDING", StringComparison.OrdinalIgnoreCase));
+                };
+                Func<string, string> DayOf = s => {
+                  DateTime d;
+                  if (s != null && DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out d))
+                    return d.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+                  return null;
+                };
+                // The original amount and currency of a stored PayLife transaction, from the AB#4590 purpose suffix
+                // "<amount> <CUR>[ KURS: <rate>]" - "" and 0 for an EUR purchase.
+                var fxRe = new Regex(@"\s([0-9][0-9.]*,[0-9]{2})\s+([A-Z]{3})(\s+KURS:.*)?$", RegexOptions.CultureInvariant);
+                Func<JsonElement, Tuple<string, long>> Fx = e => {
+                  var m = fxRe.Match(A(e, "Purpose") ?? "");
+                  if (!m.Success || m.Groups[2].Value == "EUR") return Tuple.Create("", 0L);
+                  return Tuple.Create(m.Groups[2].Value, long.Parse(m.Groups[1].Value.Replace(".", "").Replace(",", ""), CultureInfo.InvariantCulture));
+                };
+                // "PAYLIFE-OPEN-<last4>-<yyyyMMdd>-<hash>-<ordinal>": card and purchase day of a pending key.
+                var keyRe = new Regex(@"^PAYLIFE-OPEN-(\d{4})-(\d{8})-[0-9a-f]{20}-\d+$", RegexOptions.CultureInvariant);
+
+                var rowList = (rows ?? new object[0]).Select(El).ToList();
+                var existingList = (existing ?? new object[0]).Select(El).Where(e => Str(Prop(e, "RtId")) != null).ToList();
+                var byPendingList = (byPending ?? new object[0]).Select(El).Where(e => Str(Prop(e, "RtId")) != null).ToList();
+                var pendingList = (pending ?? new object[0]).Select(El).Where(e => Str(Prop(e, "RtId")) != null).ToList();
+
+                var bySettled = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var e in existingList) { var k = A(e, "TransactionId"); if (k != null && !bySettled.ContainsKey(k)) bySettled[k] = e; }
+                var byPend = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var e in byPendingList.Concat(pendingList)) { var k = A(e, "AccountServicerReference"); if (k != null && !byPend.ContainsKey(k)) byPend[k] = e; }
+                // Every open PayLife transaction known to the tenant (only ours carry a pending key).
+                var openTx = new List<JsonElement>(); var openSeen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var e in pendingList.Concat(byPendingList))
+                  if (IsPending(e) && keyRe.IsMatch(A(e, "AccountServicerReference") ?? "") && openSeen.Add(Str(Prop(e, "RtId")))) openTx.Add(e);
+
+                var claimed = new HashSet<string>(StringComparer.Ordinal);
+                var touched = new HashSet<string>(StringComparer.Ordinal);
+                var updates = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+                var inserts = new List<Dictionary<string, object>>();
+                int importedSettled = 0, importedOpen = 0, updatedToSettled = 0, alreadyKnown = 0, flaggedGone = 0, possibleDuplicates = 0, settlements = 0;
+                // Cards whose "no longer in export" check this import skipped because the file has a malformed row of
+                // the card (the row may be the open transaction itself).
+                var goneCheckSkipped = new List<string>();
+
+                Func<string, Dictionary<string, object>> Upd = rtId => {
+                  Dictionary<string, object> u;
+                  if (!updates.TryGetValue(rtId, out u)) { u = new Dictionary<string, object> { { "rtId", rtId } }; updates[rtId] = u; }
+                  return u;
+                };
+                // The clarification note as it will be after this import (a pending update may already have changed it).
+                Func<JsonElement, string> NoteOf = e => {
+                  Dictionary<string, object> u;
+                  if (updates.TryGetValue(Str(Prop(e, "RtId")), out u) && u.ContainsKey("clarificationNote")) return (string)u["clarificationNote"];
+                  return A(e, "ClarificationNote") ?? "";
+                };
+                // Adds an open clarification with the note - once: a note that already says it is left alone,
+                // so the user's own resolution (InClarification cleared) survives the next import.
+                Action<JsonElement, string> Flag = (e, note) => {
+                  var cur = NoteOf(e);
+                  if (cur.Contains(note)) return;
+                  var u = Upd(Str(Prop(e, "RtId")));
+                  u["inClarification"] = true;
+                  u["clarificationNote"] = cur.Length == 0 ? note : cur + "\n" + note;
+                };
+                // A transaction seen again in an export is no longer "gone": drop that note, and the open
+                // clarification with it when nothing else is noted.
+                Action<JsonElement> Unflag = e => {
+                  var cur = NoteOf(e);
+                  if (!cur.Contains(GoneNote)) return;
+                  var rest = string.Join("\n", cur.Split('\n').Where(l => l.Trim() != GoneNote)).Trim();
+                  var u = Upd(Str(Prop(e, "RtId")));
+                  u["clarificationNote"] = rest;
+                  if (rest.Length == 0) u["inClarification"] = false;
+                };
+                Action<Dictionary<string, object>, JsonElement> Fields = (u, r) => {
+                  foreach (var f in new[] { "bookingDate", "amount", "direction", "purpose", "text", "counterpartName", "cardTxDate" }) {
+                    var v = Prop(r, f);
+                    if (v.ValueKind != JsonValueKind.Undefined && v.ValueKind != JsonValueKind.Null) u[f] = v;
+                  }
+                };
+                // A settled row on an open transaction: the same transaction becomes BOOKED with the settled key; its
+                // pending key (AccountServicerReference), matches, category, MatchState and clarification stay.
+                Action<JsonElement, JsonElement> Settle = (e, r) => {
+                  var u = Upd(Str(Prop(e, "RtId")));
+                  Fields(u, r);
+                  u["transactionId"] = Str(Prop(r, "transactionId"));
+                  u["bookingStatus"] = "BOOKED";
+                  var st = Str(Prop(r, "statementReference")); if (st != null) u["statementReference"] = st;
+                  Unflag(e);
+                  updatedToSettled++;
+                };
+                // An open row already known as open: refresh what changed (amount and text of an open row can still change).
+                Action<JsonElement, JsonElement> Refresh = (e, r) => {
+                  var changed = Cents(e, "Amount") != L(r, "amountCents")
+                    || A(e, "Purpose") != Str(Prop(r, "purpose")) || A(e, "TransactionText") != Str(Prop(r, "text"))
+                    || DayOf(A(e, "BookingDate")) != DayOf(Str(Prop(r, "bookingDate")))
+                    || DayOf(A(e, "CardTransactionDate")) != DayOf(Str(Prop(r, "cardTxDate")));
+                  if (changed) Fields(Upd(Str(Prop(e, "RtId"))), r);
+                  Unflag(e);
+                };
+                Func<JsonElement, Dictionary<string, object>> Insert = r => {
+                  var d = new Dictionary<string, object>();
+                  foreach (var p in r.EnumerateObject()) d[p.Name] = p.Value;
+                  inserts.Add(d);
+                  if (IsOpenRow(r)) importedOpen++; else importedSettled++;
+                  if (Str(Prop(r, "exclusionReason")) == "TRANSFER") settlements++;
+                  return d;
+                };
+
+                // Pass 1 - exact keys: the settled key (TransactionId), then the pending key (AccountServicerReference).
+                var unresolved = new List<JsonElement>();
+                foreach (var r in rowList) {
+                  var open = IsOpenRow(r);
+                  var id = Str(Prop(r, "transactionId")); var pk = Str(Prop(r, "pendingKey"));
+                  JsonElement e;
+                  if (!open && bySettled.TryGetValue(id, out e)) {
+                    alreadyKnown++; claimed.Add(Str(Prop(e, "RtId")));
+                    // A transaction imported before AB#10906 gets its pending key, so an older export that still shows
+                    // the row open recognises it.
+                    if (A(e, "AccountServicerReference") == null) Upd(Str(Prop(e, "RtId")))["accountServicerReference"] = pk;
+                    continue;
+                  }
+                  if (byPend.TryGetValue(pk, out e) && !claimed.Contains(Str(Prop(e, "RtId")))) {
+                    claimed.Add(Str(Prop(e, "RtId")));
+                    if (IsPending(e) && !open) Settle(e, r);
+                    else { if (IsPending(e)) Refresh(e, r); alreadyKnown++; }
+                    continue;
+                  }
+                  unresolved.Add(r);
+                }
+                // Pass 2 - fallback among the open transactions of the same card and purchase day that no row claimed:
+                // same original amount and currency for a foreign-currency row, same EUR amount for an EUR row, the
+                // Buchungstext may differ. Exactly one candidate settles (or refreshes); several never merge.
+                foreach (var r in unresolved) {
+                  var open = IsOpenRow(r);
+                  var card4 = Str(Prop(r, "card4")); var day = Str(Prop(r, "cardDay"));
+                  var fxCur = Str(Prop(r, "fxCurrency")) ?? ""; var fxCents = L(r, "fxCents");
+                  var amountCents = L(r, "amountCents");
+                  var candidates = openTx.Where(e => {
+                    if (claimed.Contains(Str(Prop(e, "RtId")))) return false;
+                    var m = keyRe.Match(A(e, "AccountServicerReference"));
+                    if (m.Groups[1].Value != card4 || m.Groups[2].Value != day) return false;
+                    if (fxCur.Length > 0) { var fx = Fx(e); return fx.Item1 == fxCur && fx.Item2 == fxCents; }
+                    return Fx(e).Item1.Length == 0 && Cents(e, "Amount") == amountCents;
+                  }).ToList();
+                  if (candidates.Count == 1) {
+                    claimed.Add(Str(Prop(candidates[0], "RtId")));
+                    if (open) { Refresh(candidates[0], r); alreadyKnown++; } else Settle(candidates[0], r);
+                    continue;
+                  }
+                  var ins = Insert(r);
+                  if (candidates.Count > 1) {
+                    possibleDuplicates++;
+                    ins["inClarification"] = true; ins["clarificationNote"] = DupNote;
+                    foreach (var c in candidates) { touched.Add(Str(Prop(c, "RtId"))); Flag(c, DupNote); }
+                  }
+                }
+                // Pass 3 - an open transaction of a card whose purchase-day range this file covers, and that no row
+                // matched, was cancelled or changed beyond recognition: flagged, kept, never deleted.
+                var allRanges = (cards ?? new object[0]).Select(El).ToList();
+                // Only a card with goneCheck true is checked (false: the file has a malformed row of the card, which
+                // may be the open transaction itself) - a malformed row never leads to the "no longer in export" note.
+                Func<JsonElement, bool> GoneCheck = c => Prop(c, "goneCheck").ValueKind == JsonValueKind.True;
+                var ranges = allRanges.Where(GoneCheck).ToList();
+                foreach (var c in allRanges)
+                  if (!GoneCheck(c)) { var c4 = Str(Prop(c, "card4")); if (c4 != null && !goneCheckSkipped.Contains(c4)) goneCheckSkipped.Add(c4); }
+                foreach (var e in openTx) {
+                  var rt = Str(Prop(e, "RtId"));
+                  if (claimed.Contains(rt) || touched.Contains(rt)) continue;
+                  // An open possible duplicate waits for a person already - it is not flagged twice.
+                  if (NoteOf(e).Contains(DupNote)) continue;
+                  var m = keyRe.Match(A(e, "AccountServicerReference"));
+                  var day = m.Groups[2].Value;
+                  var covered = ranges.Any(c => Str(Prop(c, "card4")) == m.Groups[1].Value
+                    && string.CompareOrdinal(Str(Prop(c, "from")), day) <= 0 && string.CompareOrdinal(day, Str(Prop(c, "to"))) <= 0);
+                  if (!covered) continue;
+                  flaggedGone++;
+                  Flag(e, GoneNote);
+                }
+                return JsonSerializer.Serialize(new Dictionary<string, object> {
+                  { "inserts", inserts }, { "updates", updates.Values.Where(u => u.Count > 1).ToList() },
+                  { "goneCheckSkippedCards", goneCheckSkipped },
+                  { "counts", new Dictionary<string, int> {
+                    { "importedSettled", importedSettled }, { "importedOpen", importedOpen }, { "updatedToSettled", updatedToSettled },
+                    { "alreadyKnown", alreadyKnown }, { "flaggedNoLongerInExport", flaggedGone }, { "possibleDuplicates", possibleDuplicates },
+                    { "settlements", settlements }, { "imported", importedSettled + importedOpen }, { "duplicates", alreadyKnown } } } });
+            - type: WriteJson@1
+              targetPath: $.rec
+              jsonStringPath: $.recJson
+            - type: SetPrimitiveValue@1
+              description: Release the lookups and the result string
+              targetPath: $.recJson
+              value: ""
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.plExisting
+              value: ""
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.plByPending
+              value: ""
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.plOpen
+              value: ""
+              valueType: String
+            - type: ForEach@1
+              description: Insert one BankTransaction per new PayLife row (idempotent by TransactionId)
+              iterationPath: $.rec.inserts
+              targetPath: $._rowResults
+              documentMode: Extend
+              targetValueKind: Simple
+              targetValueWriteMode: Overwrite
+              maxDegreeOfParallelism: 1
+              transformations:
+                - type: GetOrCreateRtEntitiesByType@1
+                  description: Resolve the existing BankTransaction by TransactionId or generate a new id
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  fieldFilters:
+                    - attributePath: TransactionId
+                      operator: Equals
+                      comparisonValuePath: $.key.transactionId
+                  rtIdTargetPath: $._txRtId
+                  ckTypeIdTargetPath: $._txCkTypeId
+                  modOperationPath: $._txModOp
+                - type: If@1
+                  description: Only insert new transactions - re-importing the same or an overlapping export is a no-op
+                  path: $._txModOp
+                  operator: Equals
+                  value: 0
+                  valueType: Enum
+                  transformations:
+                    # cardTxDate (Umsatzdatum), statementReference, exclusionReason, matchComment and
+                    # the clarification exist only when the row has them; CreateUpdateInfo@1 skips an
+                    # attribute whose valuePath does not exist, so they stay unwritten otherwise.
+                    - type: CreateUpdateInfo@1
+                      targetPath: $._txUpdate
+                      targetValueKind: Array
+                      targetValueWriteMode: Append
+                      updateKind: Insert
+                      ckTypeId: Basic.Accounting/BankTransaction
+                      rtIdPath: $._txRtId
+                      rtWellKnownNamePath: $.key.transactionId
+                      attributeUpdates:
+                        - attributeName: TransactionId
+                          attributeValueType: String
+                          valuePath: $.key.transactionId
+                        - attributeName: Amount
+                          attributeValueType: Double
+                          valuePath: $.key.amount
+                        - attributeName: Currency
+                          attributeValueType: String
+                          valuePath: $.key.currency
+                        - attributeName: BookingDate
+                          attributeValueType: DateTime
+                          valuePath: $.key.bookingDate
+                        - attributeName: ValueDate
+                          attributeValueType: DateTime
+                          valuePath: $.key.bookingDate
+                        - attributeName: CardTransactionDate
+                          attributeValueType: DateTime
+                          valuePath: $.key.cardTxDate
+                        - attributeName: Purpose
+                          attributeValueType: String
+                          valuePath: $.key.purpose
+                        - attributeName: TransactionText
+                          attributeValueType: String
+                          valuePath: $.key.text
+                        - attributeName: CounterpartName
+                          attributeValueType: String
+                          valuePath: $.key.counterpartName
+                        - attributeName: Direction
+                          attributeValueType: Int
+                          valuePath: $.key.direction
+                        - attributeName: MatchState
+                          attributeValueType: Enum
+                          valuePath: $.key.matchState
+                        - attributeName: ExclusionReason
+                          attributeValueType: Enum
+                          valuePath: $.key.exclusionReason
+                        - attributeName: MatchComment
+                          attributeValueType: String
+                          valuePath: $.key.matchComment
+                        - attributeName: BookingStatus
+                          attributeValueType: Enum
+                          valuePath: $.key.bookingStatus
+                        - attributeName: AccountServicerReference
+                          attributeValueType: String
+                          valuePath: $.key.pendingKey
+                        - attributeName: StatementReference
+                          attributeValueType: String
+                          valuePath: $.key.statementReference
+                        - attributeName: InClarification
+                          attributeValueType: Boolean
+                          valuePath: $.key.inClarification
+                        - attributeName: ClarificationNote
+                          attributeValueType: String
+                          valuePath: $.key.clarificationNote
+                    - type: CreateAssociationUpdate@1
+                      description: BankTransaction -> the credit card BankAccount of the row's card (AB#10264)
+                      targetPath: $._assocUpdate
+                      targetValueKind: Array
+                      targetValueWriteMode: Append
+                      updateKind: Create
+                      originRtIdPath: $._txRtId
+                      originCkTypeId: Basic.Accounting/BankTransaction
+                      targetRtIdPath: $.key.accountRtId
+                      targetCkTypeId: Basic.Accounting/BankAccount
+                      associationRoleId: System/ParentChild
+                    - type: ApplyChanges@2
+                      description: Persist transaction and association
+                      entityUpdatesPath: $._txUpdate
+                      associationUpdatesPath: $._assocUpdate
+            # AB#10906: settle an open transaction (same rtId, BOOKED, settled key), refresh a known open
+            # one, add or drop a clarification. Only the attributes the reconcile set are written
+            # (CreateUpdateInfo@1 skips a missing valuePath); matches, category, MatchState and the
+            # pending key stay. Nothing is ever deleted here.
+            - type: ForEach@1
+              description: AB#10906 Update the existing PayLife transactions the reconcile changed
+              iterationPath: $.rec.updates
+              targetPath: $._updResults
+              documentMode: Extend
+              targetValueKind: Simple
+              targetValueWriteMode: Overwrite
+              maxDegreeOfParallelism: 1
+              transformations:
+                - type: CreateUpdateInfo@1
+                  targetPath: $._upd
+                  targetValueKind: Array
+                  targetValueWriteMode: Append
+                  updateKind: Update
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  rtIdPath: $.key.rtId
+                  attributeUpdates:
+                    - attributeName: TransactionId
+                      attributeValueType: String
+                      valuePath: $.key.transactionId
+                    - attributeName: BookingStatus
+                      attributeValueType: Enum
+                      valuePath: $.key.bookingStatus
+                    - attributeName: Amount
+                      attributeValueType: Double
+                      valuePath: $.key.amount
+                    - attributeName: BookingDate
+                      attributeValueType: DateTime
+                      valuePath: $.key.bookingDate
+                    - attributeName: ValueDate
+                      attributeValueType: DateTime
+                      valuePath: $.key.bookingDate
+                    - attributeName: CardTransactionDate
+                      attributeValueType: DateTime
+                      valuePath: $.key.cardTxDate
+                    - attributeName: Purpose
+                      attributeValueType: String
+                      valuePath: $.key.purpose
+                    - attributeName: TransactionText
+                      attributeValueType: String
+                      valuePath: $.key.text
+                    - attributeName: CounterpartName
+                      attributeValueType: String
+                      valuePath: $.key.counterpartName
+                    - attributeName: Direction
+                      attributeValueType: Int
+                      valuePath: $.key.direction
+                    - attributeName: StatementReference
+                      attributeValueType: String
+                      valuePath: $.key.statementReference
+                    - attributeName: AccountServicerReference
+                      attributeValueType: String
+                      valuePath: $.key.accountServicerReference
+                    - attributeName: InClarification
+                      attributeValueType: Boolean
+                      valuePath: $.key.inClarification
+                    - attributeName: ClarificationNote
+                      attributeValueType: String
+                      valuePath: $.key.clarificationNote
+                - type: ApplyChanges@2
+                  description: Persist the update of the existing transaction
+                  entityUpdatesPath: $._upd
+            # Security: the HTTP response body is the whole data context. Reduce it to the
+            # counts so it can never echo the caller's request headers/Authorization or the
+            # raw uploaded CSV.
+            - type: SetPrimitiveValue@1
+              targetPath: $.done
+              value: true
+              valueType: Boolean
+            - type: SetPrimitiveValue@1
+              description: Default status - the file was accepted
+              targetPath: $.statusCode
+              value: 200
+              valueType: Int
+            - type: SelectByPath@1
+              description: Counts and the malformed rows to the top level of the response
+              selectPath:
+                - path: $.rec.counts.importedSettled
+                  targetPath: $.importedSettled
+                - path: $.rec.counts.importedOpen
+                  targetPath: $.importedOpen
+                - path: $.rec.counts.updatedToSettled
+                  targetPath: $.updatedToSettled
+                - path: $.rec.counts.alreadyKnown
+                  targetPath: $.alreadyKnown
+                - path: $.rec.counts.flaggedNoLongerInExport
+                  targetPath: $.flaggedNoLongerInExport
+                - path: $.rec.counts.possibleDuplicates
+                  targetPath: $.possibleDuplicates
+                - path: $.rec.counts.imported
+                  targetPath: $.imported
+                - path: $.rec.counts.duplicates
+                  targetPath: $.duplicates
+                - path: $.rec.counts.settlements
+                  targetPath: $.settlements
+                - path: $.rec.goneCheckSkippedCards
+                  targetPath: $.goneCheckSkippedCards
+                - path: $.pl.invalidCount
+                  targetPath: $.errors
+                - path: $.pl.invalid
+                  targetPath: $.errorRows
+                - path: $.pl.error
+                  targetPath: $.message
+            - type: If@1
+              description: Refused file (no or several card accounts for a card, not a myPayLife export)
+              path: $.pl.error
+              operator: NotEquals
+              value: ""
+              valueType: String
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.statusCode
+                  value: 400
+                  valueType: Int
+                - type: SetPrimitiveValue@1
+                  targetPath: $.done
+                  value: false
+                  valueType: Boolean
+            - type: Project@1
+              clear: true
+              fields:
+                - path: $.done
+                  inclusion: true
+                - path: $.statusCode
+                  inclusion: true
+                - path: $.message
+                  inclusion: true
+                - path: $.importedSettled
+                  inclusion: true
+                - path: $.importedOpen
+                  inclusion: true
+                - path: $.updatedToSettled
+                  inclusion: true
+                - path: $.alreadyKnown
+                  inclusion: true
+                - path: $.flaggedNoLongerInExport
+                  inclusion: true
+                - path: $.possibleDuplicates
+                  inclusion: true
+                - path: $.imported
+                  inclusion: true
+                - path: $.duplicates
+                  inclusion: true
+                - path: $.settlements
+                  inclusion: true
+                - path: $.errors
+                  inclusion: true
+                - path: $.errorRows
+                  inclusion: true
+                - path: $.goneCheckSkippedCards
+                  inclusion: true
+  # Remove an open card transaction (AB#10906): POST /removePendingCardTransaction, body
+  # { "rtId": "<BankTransaction rtId>" }, AccountingManagement only. Invariant: at most ONE
+  # entity is deleted per call, and only an existing Basic.Accounting/BankTransaction of the
+  # route's tenant whose BookingStatus is PENDING at the time of the call. A malformed request
+  # answers 400, an unknown rtId or one of another type (or tenant) 404, a BOOKED / UNKNOWN /
+  # status-less transaction 409 - nothing is deleted then. The answer names the receipts that
+  # were linked (documentRtIds). In the same request, after the delete, every such receipt that
+  # is PAID or PARTIALLYPAID and has no other transaction linked any more is set back to OPEN
+  # with PaidAmount cleared (server-side, node "release receipt"); the route writes nothing else
+  # (no other attribute, no other entity type, no CANCELLED/RECURRING receipt). A receipt that
+  # keeps another payment stays as it is here; the app then recomputes it from the payments that
+  # remain (the AB#7726 unlink rule, best effort). The import never deletes:
+  # an open transaction a covering export no longer contains is only flagged, and a person
+  # removes it here. Tested by scripts/paylife_csv_import_test.py (one test per abuse case).
+  - rtId: 67d4a2f0b2e4d8c3a1f00054
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # Runs as the blueprint pipeline identity (ServiceAccountConfig, AccountingManagement); the
+      # reads and the delete run as the caller (node identity default Caller).
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: 67d4a2f0b2e4d8c3a1f00050
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: Remove Pending Card Transaction Pipeline
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: |-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /removePendingCardTransaction
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+          transformations:
+            - type: ExecuteCSharp@1
+              description: AB#10906 remove pending card transaction - request shape
+              usings:
+                - System
+                - System.Text.Json
+                - System.Text.RegularExpressions
+              returnType: String
+              arguments:
+                - name: body
+                  valuePath: $.body
+                  dataType: Record
+              targetPath: $.rmRtId
+              code: |
+                // Exactly one well-formed rtId string, else "" (answered 400 below, nothing is looked up).
+                if (body == null) return "";
+                var e = body is JsonElement je ? je : JsonSerializer.SerializeToElement(body);
+                if (e.ValueKind != JsonValueKind.Object) return "";
+                foreach (var p in e.EnumerateObject())
+                  if (string.Equals(p.Name, "rtId", StringComparison.OrdinalIgnoreCase))
+                    return p.Value.ValueKind == JsonValueKind.String && Regex.IsMatch(p.Value.GetString(), "^[0-9a-fA-F]{24}$")
+                      ? p.Value.GetString().ToLowerInvariant() : "";
+                return "";
+            - type: WriteJson@1
+              targetPath: $.rmTx
+              jsonString: '{"Items":[],"TotalCount":0}'
+            - type: WriteJson@1
+              targetPath: $.rmDocs
+              jsonString: '[]'
+            - type: If@1
+              description: Only a well-formed request is looked up
+              path: $.rmRtId
+              operator: NotEquals
+              value: ""
+              valueType: String
+              transformations:
+                - type: GetRtEntitiesById@1
+                  description: The named transaction - by type, in the route's tenant, as the caller
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  rtIdsPath: $.rmRtId
+                  targetPath: $.rmTx
+                - type: GetAssociationTargets@1
+                  description: The receipts linked to it (TransactionToDocument, declared on the document)
+                  originRtIdPath: $.rmRtId
+                  originCkTypeId: Basic.Accounting/BankTransaction
+                  targetCkTypeId: Meshmakers.Accounting/AccountingDocument
+                  associationRoleId: Meshmakers.Accounting/TransactionToDocument
+                  graphDirection: Inbound
+                  targetPath: $.rmDocs
+            # AB#10906: tested by scripts/paylife_csv_import_test.py through
+            # scripts/extraction-check-harness (the node is located by this description).
+            - type: ExecuteCSharp@1
+              description: AB#10906 remove pending card transaction - decide
+              usings:
+                - System
+                - System.Linq
+                - System.Text.Json
+                - System.Collections.Generic
+              returnType: String
+              arguments:
+                - name: rtId
+                  valuePath: $.rmRtId
+                  dataType: String
+                - name: tx
+                  valuePath: $.rmTx.Items
+                  dataType: RecordArray
+                - name: docs
+                  valuePath: $.rmDocs
+                  dataType: RecordArray
+              targetPath: $.rmJson
+              code: |
+                Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                  if (e.ValueKind == JsonValueKind.Object)
+                    foreach (var p in e.EnumerateObject())
+                      if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                  return default(JsonElement);
+                };
+                Func<JsonElement, string> Str = e => e.ValueKind == JsonValueKind.String ? e.GetString()
+                  : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null : e.ToString();
+                Func<int, string, string> Answer = (status, message) => JsonSerializer.Serialize(new Dictionary<string, object> {
+                  { "statusCode", status }, { "message", message }, { "rtId", status == 200 ? rtId : "" },
+                  { "documentRtIds", new List<string>() } });
+                if (string.IsNullOrEmpty(rtId)) return Answer(400, "Name exactly one transaction as rtId (24 hex characters). Nothing was removed.");
+                // Only the requested entity of the requested type counts - an unknown rtId, another type or
+                // another tenant's entity is simply not found.
+                // The reader may answer the versioned id ("Basic.Accounting-1.13.0/BankTransaction-1").
+                Func<string, string> Unversioned = ck => System.Text.RegularExpressions.Regex.Replace(ck ?? "", @"-\d+(\.\d+)*", "");
+                var hit = (tx ?? new object[0]).Select(El).FirstOrDefault(e =>
+                  string.Equals(Str(Prop(e, "RtId")), rtId, StringComparison.OrdinalIgnoreCase)
+                  && Unversioned(Str(Prop(e, "CkTypeId"))) == "Basic.Accounting/BankTransaction");
+                if (hit.ValueKind != JsonValueKind.Object) return Answer(404, "Transaction not found. Nothing was removed.");
+                var status = Str(Prop(Prop(hit, "Attributes"), "BookingStatus"));
+                var pending = status != null && (status == "2" || string.Equals(status, "PENDING", StringComparison.OrdinalIgnoreCase));
+                if (!pending) return Answer(409, "Only an open (pending) card transaction can be removed. Nothing was removed.");
+                // GetAssociationTargets answers per origin ({ OriginRtId, Items }) - flatten either shape.
+                var ids = new List<string>();
+                foreach (var o in docs ?? new object[0]) {
+                  var e = El(o); var items = Prop(e, "Items");
+                  var list = items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().ToList() : new List<JsonElement> { e };
+                  foreach (var d in list) { var id = Str(Prop(d, "RtId")); if (id != null && !ids.Contains(id)) ids.Add(id); }
+                }
+                // One loop item per released receipt for the server-side release after the delete; paidAmount is the
+                // JSON null the release writes into PaidAmount.
+                var documents = ids.Select(id => new Dictionary<string, object> {
+                  { "rtId", id }, { "removed", rtId }, { "paidAmount", null } }).ToList();
+                return JsonSerializer.Serialize(new Dictionary<string, object> {
+                  { "statusCode", 200 }, { "message", "" }, { "rtId", rtId }, { "documentRtIds", ids }, { "documents", documents } });
+            - type: WriteJson@1
+              targetPath: $.rm
+              jsonStringPath: $.rmJson
+            - type: If@1
+              description: Delete only after the checks passed (exactly the one PENDING transaction)
+              path: $.rm.statusCode
+              operator: Equals
+              value: 200
+              valueType: Int
+              transformations:
+                - type: CreateUpdateInfo@1
+                  description: Delete ONLY the checked transaction
+                  targetPath: $._rmDelete
+                  targetValueKind: Array
+                  targetValueWriteMode: Overwrite
+                  updateKind: Delete
+                  ckTypeId: Basic.Accounting/BankTransaction
+                  rtIdPath: $.rm.rtId
+                - type: ApplyChanges@2
+                  description: Commit the deletion
+                  entityUpdatesPath: $._rmDelete
+                # Release the receipts in the same request (after the delete, so the links read are the ones
+                # that remain): one receipt at a time, read fresh by type, as the caller.
+                - type: ForEach@1
+                  description: AB#10906 release the receipts of the removed transaction
+                  iterationPath: $.rm.documents
+                  targetPath: $._rmReleased
+                  documentMode: Extend
+                  targetValueKind: Simple
+                  targetValueWriteMode: Overwrite
+                  maxDegreeOfParallelism: 1
+                  transformations:
+                    - type: WriteJson@1
+                      targetPath: $._doc
+                      jsonString: '{"Items":[],"TotalCount":0}'
+                    - type: WriteJson@1
+                      targetPath: $._links
+                      jsonString: '[]'
+                    - type: GetRtEntitiesById@1
+                      description: The receipt - by type, in the route's tenant, as the caller
+                      ckTypeId: Meshmakers.Accounting/AccountingDocument
+                      rtIdsPath: $.key.rtId
+                      targetPath: $._doc
+                    - type: GetAssociationTargets@1
+                      description: The transactions still linked to the receipt (TransactionToDocument, declared on the document)
+                      originRtIdPath: $.key.rtId
+                      originCkTypeId: Meshmakers.Accounting/AccountingDocument
+                      targetCkTypeId: Basic.Accounting/BankTransaction
+                      associationRoleId: Meshmakers.Accounting/TransactionToDocument
+                      graphDirection: Outbound
+                      targetPath: $._links
+                    # AB#10906: tested by scripts/paylife_csv_import_test.py through
+                    # scripts/extraction-check-harness (the node is located by this description).
+                    - type: ExecuteCSharp@1
+                      description: AB#10906 remove pending card transaction - release receipt
+                      usings:
+                        - System
+                        - System.Linq
+                        - System.Text.Json
+                        - System.Collections.Generic
+                      returnType: String
+                      arguments:
+                        - name: key
+                          valuePath: $.key
+                          dataType: Record
+                        - name: doc
+                          valuePath: $._doc.Items
+                          dataType: RecordArray
+                        - name: links
+                          valuePath: $._links
+                          dataType: RecordArray
+                      targetPath: $._release
+                      code: |
+                        // "OPEN" when the receipt is PAID or PARTIALLYPAID and no transaction but the removed one is
+                        // linked to it any more; "" otherwise (nothing is written then).
+                        Func<object, JsonElement> El = o => o is JsonElement je ? je : JsonSerializer.SerializeToElement(o);
+                        Func<JsonElement, string, JsonElement> Prop = (e, n) => {
+                          if (e.ValueKind == JsonValueKind.Object)
+                            foreach (var p in e.EnumerateObject())
+                              if (string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                          return default(JsonElement);
+                        };
+                        Func<JsonElement, string> Str = e => e.ValueKind == JsonValueKind.String ? e.GetString()
+                          : (e.ValueKind == JsonValueKind.Undefined || e.ValueKind == JsonValueKind.Null) ? null : e.ToString();
+                        Func<string, string> Unversioned = ck => System.Text.RegularExpressions.Regex.Replace(ck ?? "", @"-\d+(\.\d+)*", "");
+                        var k = key == null ? default(JsonElement) : El(key);
+                        var docId = Str(Prop(k, "rtId")); var removed = Str(Prop(k, "removed"));
+                        if (string.IsNullOrEmpty(docId) || string.IsNullOrEmpty(removed)) return "";
+                        var hit = (doc ?? new object[0]).Select(El).FirstOrDefault(e =>
+                          string.Equals(Str(Prop(e, "RtId")), docId, StringComparison.OrdinalIgnoreCase)
+                          && Unversioned(Str(Prop(e, "CkTypeId"))) == "Meshmakers.Accounting/AccountingDocument");
+                        if (hit.ValueKind != JsonValueKind.Object) return "";
+                        // DocumentState arrives as key (1, 2) or name; OPEN, CANCELLED and RECURRING are left alone.
+                        var state = (Str(Prop(Prop(hit, "Attributes"), "DocumentState")) ?? "").ToUpperInvariant();
+                        if (state != "1" && state != "2" && state != "PAID" && state != "PARTIALLYPAID") return "";
+                        // GetAssociationTargets answers per origin ({ OriginRtId, Items }) - flatten either shape.
+                        foreach (var o in links ?? new object[0]) {
+                          var e = El(o); var items = Prop(e, "Items");
+                          var list = items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().ToList() : new List<JsonElement> { e };
+                          foreach (var t in list) {
+                            var id = Str(Prop(t, "RtId"));
+                            if (id != null && !string.Equals(id, removed, StringComparison.OrdinalIgnoreCase)) return "";
+                          }
+                        }
+                        return "OPEN";
+                    - type: If@1
+                      description: Only a receipt without another payment is set back to OPEN
+                      path: $._release
+                      operator: Equals
+                      value: OPEN
+                      valueType: String
+                      transformations:
+                        - type: CreateUpdateInfo@1
+                          description: The receipt is open again - DocumentState OPEN, PaidAmount cleared, nothing else
+                          targetPath: $._relUpdate
+                          targetValueKind: Array
+                          targetValueWriteMode: Overwrite
+                          updateKind: Update
+                          ckTypeId: Meshmakers.Accounting/AccountingDocument
+                          rtIdPath: $.key.rtId
+                          attributeUpdates:
+                            - attributeName: DocumentState
+                              attributeValueType: Enum
+                              value: OPEN
+                            - attributeName: PaidAmount
+                              attributeValueType: Double
+                              valuePath: $.key.paidAmount
+                        - type: ApplyChanges@2
+                          description: Commit the release of the receipt
+                          entityUpdatesPath: $._relUpdate
+            # Security: the HTTP response body is the whole data context - answer only the outcome.
+            - type: SelectByPath@1
+              selectPath:
+                - path: $.rm.statusCode
+                  targetPath: $.statusCode
+                - path: $.rm.message
+                  targetPath: $.message
+                - path: $.rm.rtId
+                  targetPath: $.removed
+                - path: $.rm.documentRtIds
+                  targetPath: $.documentRtIds
+            - type: Project@1
+              clear: true
+              fields:
+                - path: $.statusCode
+                  inclusion: true
+                - path: $.message
+                  inclusion: true
+                - path: $.removed
+                  inclusion: true
+                - path: $.documentRtIds
+                  inclusion: true
