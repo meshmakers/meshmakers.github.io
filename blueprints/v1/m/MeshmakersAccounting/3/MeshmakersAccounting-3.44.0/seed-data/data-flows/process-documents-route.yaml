@@ -1,0 +1,237 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# Process Documents Route (AB#10226, Feature AB#6048): POST /processDocuments, the app's "Analyze now".
+#
+# Until 3.36.0 the route was a trigger of the Document Analysis pipeline (aa..301) itself, so the WHOLE analysis
+# ran as the verified caller (PipelineIdentityResolver): an AccountingEmployee read User, Contact and BankAccount
+# and wrote AccountingDocument with an employee's grants - refused under Enforce, and the response listed every
+# pending upload of the tenant. Now the route and the analysis are two pipelines of the same DataFlow (aa..300):
+#
+#   1. This pipeline runs as the CALLER (no node opts into another identity). It checks who calls and what they
+#      ask for: AccountingManagement analyses every pending upload (as before); an AccountingEmployee only their
+#      own (OwnerUserId = their subject). The bypass list of "Keep as separate document" (AB#5086) is checked
+#      here: an employee naming an upload that is not their own - or a malformed rtId from anyone - is REFUSED
+#      with 403, never silently narrowed or widened; nothing is analysed then.
+#   2. It hands the checked scope to the analysis with ToPipelineDataEvent@1 (awaitResult). An execution started
+#      by a pipeline data event carries no caller (AB#5045), so the analysis runs as its pipeline identity
+#      (ServiceAccountConfig), exactly like the 5-minute cron run. The input is built here from the verified
+#      caller and the checked list - no part of the request body is forwarded as is.
+#   3. The response carries the processed uploads of that scope only ($.processed, each item projected to its
+#      RtId - the analysis' loop items also hold the contact and user lookups it ran as the service account) or
+#      the 403. The app ignores the body; it reads the inbox afterwards.
+#
+# scripts/process_documents_route_test.py runs the gate script through scripts/extraction-check-harness and pins
+# the shape (caller identity, gate before the hand-over, owner scope from the caller, response projection).
+dependencies:
+  - Meshmakers.Accounting-[3.1.0,4.0)
+  - System.Communication-[4.5,5.0)
+entities:
+  - rtId: aa0000000000000000000306
+    ckTypeId: System.Communication/Pipeline
+    associations:
+      # Every pipeline links exactly one blueprint service account (AB#7800, scripts/service_account_roles_test.py).
+      # This one never acts as it: every node runs as the caller.
+      - roleId: System.Communication/Uses
+        targetRtId: 67f0c00ec4ff02221e0b7002
+        targetCkTypeId: System.Communication/ServiceAccountConfiguration
+      - roleId: System/ParentChild
+        targetRtId: aa0000000000000000000300
+        targetCkTypeId: System.Communication/DataFlow
+      - roleId: System.Communication/Executes
+        targetRtId: "670000000000000000000002"
+        targetCkTypeId: System.Communication/Adapter
+    attributes:
+      - id: System.Communication/DeploymentState
+        value: 0
+      - id: System/Name
+        value: Process Documents Route
+      - id: System/Description
+        value: POST /processDocuments - checks the caller's scope and runs the Document Analysis pipeline for it
+      - id: System/Enabled
+        value: true
+      - id: System.Communication/PipelineDefinition
+        value: |-
+          triggers:
+            - type: FromHttpRequest@2
+              path: /processDocuments
+              method: POST
+              allowAnonymous: false
+              requiredRoles:
+                - AccountingManagement
+                - AccountingEmployee
+          transformations:
+            - type: WriteVerifiedCaller@1
+              description: AB#10226 caller identity for the scope gate
+              targetPath: $.caller
+            # { "bypassDuplicateRtIds": "<rtId>[,<rtId>]" } (AB#5086). Default first: SelectByPath@1 skips a
+            # missing source, an empty body leaves the list empty.
+            - type: SetPrimitiveValue@1
+              description: Default - no upload bypasses the duplicate check
+              targetPath: $.requestedBypass
+              valueType: String
+              value: ""
+            - type: SelectByPath@1
+              description: Take the caller's bypass list when the request carries one
+              selectPath:
+                - path: $.body.bypassDuplicateRtIds
+                  targetPath: $.requestedBypass
+            - type: ExecuteCSharp@1
+              description: AB#10226 well-formed bypass rtIds
+              usings:
+                - System
+                - System.Linq
+                - System.Text.RegularExpressions
+              returnType: StringArray
+              arguments:
+                - name: requested
+                  valuePath: $.requestedBypass
+                  dataType: String
+              targetPath: $.bypassIds
+              code: |
+                return (requested ?? "").Split(',')
+                    .Select(t => t.Trim().ToLowerInvariant())
+                    .Where(t => Regex.IsMatch(t, "^[0-9a-f]{24}$"))
+                    .Distinct()
+                    .ToArray();
+            - type: SetPrimitiveValue@1
+              description: Default - none of the listed uploads is the caller's own
+              targetPath: $.ownBypassCount
+              value: 0
+              valueType: Int64
+            - type: If@1
+              description: The caller named uploads - count the ones that are their own
+              path: $.bypassIds[0]
+              operator: NotEquals
+              valueType: String
+              transformations:
+                # As the caller, and filtered on the owner explicitly: under AuditOnly the caller's read is not
+                # narrowed by the policy, so the filter is what decides here, not the policy mode.
+                - type: GetRtEntitiesById@1
+                  description: Load the listed uploads the caller owns (AB#10226)
+                  ckTypeId: Meshmakers.Accounting/UploadedDocument
+                  rtIdsPath: $.bypassIds
+                  fieldFilters:
+                    - attributePath: OwnerUserId
+                      operator: Equals
+                      comparisonValuePath: $.caller.subjectId
+                  targetPath: $.ownBypass
+                - type: SetPrimitiveValue@1
+                  description: Number of listed uploads the caller owns
+                  targetPath: $.ownBypassCount
+                  valuePath: $.ownBypass.TotalCount
+                  valueType: Int64
+            - type: SetPrimitiveValue@1
+              description: Deny unless the gate below allows
+              targetPath: $.scope
+              value: "DENY"
+              valueType: String
+            - type: ExecuteCSharp@1
+              description: AB#10226 processDocuments scope gate
+              usings:
+                - System
+                - System.Linq
+                - System.Text.RegularExpressions
+              returnType: String
+              arguments:
+                - name: requested
+                  valuePath: $.requestedBypass
+                  dataType: String
+                - name: ownCount
+                  valuePath: $.ownBypassCount
+                  dataType: Int64
+                - name: subject
+                  valuePath: $.caller.subjectId
+                  dataType: String
+                - name: roles
+                  valuePath: $.caller.roles
+                  dataType: StringArray
+              targetPath: $.scope
+              code: |
+                if (string.IsNullOrWhiteSpace(subject)) return "DENY";
+                var r = roles ?? new string[0];
+                var manager = r.Contains("AccountingManagement");
+                var employee = r.Contains("AccountingEmployee");
+                if (!manager && !employee) return "DENY";
+                var tokens = (requested ?? "").Split(',').Select(t => t.Trim()).Where(t => t.Length > 0).ToArray();
+                if (tokens.Any(t => !Regex.IsMatch(t, "^[0-9a-fA-F]{24}$"))) return "DENY";
+                var listed = tokens.Select(t => t.ToLowerInvariant()).Distinct().Count();
+                if (manager) return "ALL";
+                if (ownCount != listed) return "DENY";
+                return "OWN";
+            - type: If@1
+              description: Gate denied - 403, nothing analysed
+              path: $.scope
+              operator: Equals
+              value: "DENY"
+              valueType: String
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.statusCode
+                  value: 403
+                  valueType: Int
+                - type: SetPrimitiveValue@1
+                  targetPath: $._resultType
+                  value: "error"
+                  valueType: String
+                - type: SetPrimitiveValue@1
+                  targetPath: $._errorMessage
+                  value: "You are not allowed to analyse these documents."
+                  valueType: String
+            - type: If@1
+              description: Own scope - the analysis picks up the caller's own uploads only
+              path: $.scope
+              operator: Equals
+              value: "OWN"
+              valueType: String
+              transformations:
+                - type: SelectByPath@1
+                  description: Owner scope from the verified caller
+                  selectPath:
+                    - path: $.caller.subjectId
+                      targetPath: $.analysisInput.ownerUserId
+            - type: If@1
+              description: Gate allowed - run the analysis as the pipeline identity
+              path: $.scope
+              operator: RegexMatch
+              value: '^(ALL|OWN)$'
+              valueType: String
+              transformations:
+                - type: SelectByPath@1
+                  description: The checked bypass list
+                  selectPath:
+                    - path: $.requestedBypass
+                      targetPath: $.analysisInput.bypassDuplicateRtIds
+                - type: ToPipelineDataEvent@1
+                  description: Run the Document Analysis pipeline for this scope (AB#10226)
+                  targetPipelineRtId: aa0000000000000000000301
+                  awaitResult: true
+                  timeoutSeconds: 300
+                  path: $.analysisInput
+                  targetPath: $.input
+                  resultTargetPath: $.analysisOut
+                - type: SelectByPath@1
+                  description: The processed uploads of this scope
+                  selectPath:
+                    - path: $.analysisOut.processed
+                      targetPath: $.processed
+                # Each processed item is the analysis loop's $.key: besides the upload's RtId it carries the
+                # lookups the analysis ran as ServiceAccountConfig (identity user, contacts by phone/e-mail/user,
+                # the owner resolution). None of that may reach the caller - keep the rtId only.
+                - type: Project@1
+                  description: Keep only the rtId of each processed upload (AB#10226)
+                  path: $.processed[*]
+                  clear: true
+                  fields:
+                    - path: $.RtId
+                      inclusion: true
+            - type: Project@1
+              clear: true
+              fields:
+                - path: $.processed
+                  inclusion: true
+                - path: $._resultType
+                  inclusion: true
+                - path: $._errorMessage
+                  inclusion: true
+                - path: $.statusCode
+                  inclusion: true
+      - id: System.Communication/StatusMessage
