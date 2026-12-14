@@ -1,0 +1,1309 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+- Basic-[2.5,3.0)
+- Basic.Energy-[2.0,3.0)
+- EnergyCommunity-[5.0,6.0)
+- System.Communication-[4.5,5.0)
+- System.StreamData-[1.13,2.0)
+- System.Bot-[3.1,4.0)
+- System.UI-[2.4,3.0)
+
+# metering-data-gaps (AB#9687, Feature AB#6021): ONE DataFlow on the EDA adapter for the gaps of the energy
+# community - the detection detect-gaps, the read route /meteringDataGaps and the nightly re-request
+# nightly-requests. The route and the nightly run call detect-gaps with ToPipelineDataEvent@1
+# awaitResult: true, which works only inside one DataFlow; there is exactly one gap detection.
+# Part of the EnergyCommunity.EdaIntegration blueprint — see blueprint.yaml for the full file list.
+#
+# rtIds:
+#   69c249764f1e21ff43bfb1c1  DataFlow         metering-data-gaps (was request-missing-consumption-reports)
+#   ec0000000000000000000d19  Pipeline         detect-gaps
+#   ec0000000000000000000d1a  Pipeline         metering-data-gaps (POST /meteringDataGaps)
+#   69c249a14f1e21ff43bfb1c2  Pipeline         nightly-requests (was request_missing_consumption_reports)
+#   ec0000000000000000000d17  PipelineTrigger  request-missing-consumption-reports (cron 0 30 5 * * *)
+# Queries (EnergyCommunity.Base, Base >= 3.6.0): ec…0a69 anchors, ec…0a6a participation periods,
+# ec…0a6b open data requests. REQUIRES an EDA adapter with DetectStreamDataGaps@1 (validityPeriods, AB#9590).
+entities:
+
+- rtId: 69c249764f1e21ff43bfb1c1
+  rtCreationDateTime: 2026-03-24T08:21:10.4100000Z
+  rtChangedDateTime: 2026-03-25T06:13:59.4980000Z
+  ckTypeId: System.Communication/DataFlow-1
+  associations: []
+  attributes:
+  - id: System/Name-1
+    value: metering-data-gaps
+  - id: System/Description-1
+    value: >-
+      Gaps of the energy community on the EDA adapter (AB#9687): detect-gaps finds the missing quarter-hour
+      ranges, POST /meteringDataGaps answers them, nightly-requests re-requests each range once from EDA
+      (CR_REQ_PT).
+
+- rtId: ec0000000000000000000d19
+  ckTypeId: System.Communication/Pipeline-1
+  associations:
+  - roleId: System/ParentChild-1
+    targetRtId: 69c249764f1e21ff43bfb1c1
+    targetCkTypeId: System.Communication/DataFlow-1
+    attributes: []
+  - roleId: System.Communication/Executes-1
+    targetRtId: '686e0f17196fcd3c42ed8c77'
+    targetCkTypeId: System.Communication/Adapter-1
+    attributes: []
+  attributes:
+  - id: System.Communication/DeploymentState-1
+    value: 0
+  - id: System/Name-1
+    value: detect-gaps
+  - id: System/Description-1
+    value: >-
+      The gap detection of the energy community (AB#9585, AB#9687): the missing quarter-hour ranges per participating metering point in [from, to) of at most 100 days, with its open CR_REQ_PT. Called with ToPipelineDataEvent@1 awaitResult by the route and the nightly run; standard nodes only.
+  - id: System.Communication/StatusMessage-1
+  - id: System/Enabled-1
+    value: true
+  - id: System.Communication/PipelineDefinition-1
+    value: |-
+      # detect-gaps (AB#9687, detection of AB#8299 / AB#9585, Feature AB#6021) — the gap detection of the energy
+      # community, shared by the route /meteringDataGaps and the nightly run nightly-requests (same DataFlow, awaited
+      # with ToPipelineDataEvent@1 awaitResult: true). Its transformations are those of the Base 3.6.1 route pipeline
+      # ec0000000000000000000a68, unchanged (tests/test_gap_detection.py compares them with git 9492ff54).
+      #
+      # Input (FromPipelineDataEvent@1, sent to $.body):
+      #   { "from": "2026-10-01T00:00:00+02:00", "to": "2026-11-01T00:00:00+01:00", "meteringPointNumbers": [optional] }
+      #   from..to               half-open [from, to), passed to DetectStreamDataGaps@1 as received (the UTC offset
+      #                          decides the instant). The only check: more than 100 days answer status error.
+      #                          Other broken input (no from/to, to not after from, no date) fails the node.
+      #   meteringPointNumbers   optional: only these metering points; left out or empty: every participating one.
+      #
+      # Rule: src/blueprints/CLAUDE.md "Gap ranges of the energy community". Standard nodes only, no
+      # ExecuteCSharp@1. One series per participating metering point: its first billing anchor
+      # (1-1:2.9.0 G.03 or G.01T, query ec…0a69); a metering point without an anchor is checked under its own
+      # rtId, which has no rows in the archive, so its whole participation inside [from, to) is one range.
+      # Validity periods = participation periods (query ec…0a6a): from = From as stored, to = To + 1 calendar
+      # day in Europe/Vienna (DateTime@1 ConvertToTimeZone, AddDays 1, ConvertFromTimeZone), an end in year 9000
+      # or later is passed unchanged. One DetectStreamDataGaps@1 call over the raw archive ec…0a01 (kWh only)
+      # finds the ranges; the open CR_REQ_PT of the metering point (query ec…0a6b) are listed with each range.
+      #
+      # Reads (as the pipeline service account): the three queries; the node reads the archive. Writes nothing,
+      # starts nothing. The final Project@1 (clear) leaves exactly the result, so the awaiting caller receives
+      #   { status, message, from, to, gaps: [ { meteringPointNumber, meteringPointRtId, from, to, missingValues,
+      #                                          openRequests: [ { rtId, from, to } ] } ] }
+      # gaps follow the node's series order (rtId of the series), not the metering point number.
+      triggers:
+        - type: FromPipelineDataEvent@1
+      transformations:
+        # ─── The answer's frame: the period as received and an empty gap list ───
+        - type: SetPrimitiveValue@1
+          targetPath: $.from
+          valuePath: $.body.from
+          valueType: String
+        - type: SetPrimitiveValue@1
+          targetPath: $.to
+          valuePath: $.body.to
+          valueType: String
+        - type: WriteJson@1
+          description: "No gaps until the node found some"
+          jsonString: "[]"
+          targetPath: $.gaps
+
+        # ─── The only input check: at most 100 days ───
+        - type: DateTime@1
+          description: "Days between from and to"
+          operation: DaysBetween
+          path: $.body.from
+          valuePath: $.body.to
+          targetPath: $.days
+        - type: If@1
+          description: "Longer than 100 days: error, nothing is read"
+          path: $.days
+          operator: GreaterThan
+          value: 100
+          valueType: Int
+          transformations:
+            - type: SetPrimitiveValue@1
+              targetPath: $.status
+              value: error
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.message
+              value: "The period is longer than 100 days. Split it into several calls of at most 100 days."
+              valueType: String
+        - type: If@1
+          description: "At most 100 days: find the gap ranges"
+          path: $.days
+          operator: LessEqualsThan
+          value: 100
+          valueType: Int
+          transformations:
+            - type: SetPrimitiveValue@1
+              targetPath: $.status
+              value: ok
+              valueType: String
+            - type: SetPrimitiveValue@1
+              targetPath: $.message
+              value: "Missing quarter-hour ranges of the participating metering points inside [from, to)."
+              valueType: String
+
+            # ─── Reads: billing anchors and participation periods, all or only the requested metering points ───
+            - type: If@1
+              description: "Metering points requested: read only theirs"
+              path: $.body.meteringPointNumbers[0]
+              operator: NotEquals
+              value: null
+              valueType: String
+              transformations:
+                - type: GetQueryById@1
+                  identity: ServiceAccount  # run as the pipeline service account, not as the route caller
+                  description: "Billing anchors (G.03, G.01T) of the requested metering points"
+                  queryRtId: ec0000000000000000000a69
+                  targetPath: $.anchors
+                  fieldFilters:
+                    - attributePath: obisCode
+                      operator: In
+                      comparisonValue: ["1-1:2.9.0 G.03", "1-1:2.9.0 G.01T"]
+                    - attributePath: parent.basicEnergyMeteringPoint->meteringPointNumber
+                      operator: In
+                      comparisonValuePath: $.body.meteringPointNumbers
+                - type: GetQueryById@1
+                  identity: ServiceAccount  # run as the pipeline service account, not as the route caller
+                  description: "Participation periods of the requested metering points"
+                  queryRtId: ec0000000000000000000a6a
+                  targetPath: $.periods
+                  fieldFilters:
+                    - attributePath: meteringPoint.basicEnergyMeteringPoint->meteringPointNumber
+                      operator: In
+                      comparisonValuePath: $.body.meteringPointNumbers
+            - type: If@1
+              description: "No metering point requested: read all"
+              path: $.body.meteringPointNumbers[0]
+              operator: Equals
+              value: null
+              valueType: String
+              transformations:
+                - type: GetQueryById@1
+                  identity: ServiceAccount  # run as the pipeline service account, not as the route caller
+                  description: "Billing anchors (G.03, G.01T) with the number of their metering point"
+                  queryRtId: ec0000000000000000000a69
+                  targetPath: $.anchors
+                  fieldFilters:
+                    - attributePath: obisCode
+                      operator: In
+                      comparisonValue: ["1-1:2.9.0 G.03", "1-1:2.9.0 G.01T"]
+                - type: GetQueryById@1
+                  identity: ServiceAccount  # run as the pipeline service account, not as the route caller
+                  description: "Participation periods (number, from, to, rtId of the metering point)"
+                  queryRtId: ec0000000000000000000a6a
+                  targetPath: $.periods
+
+            - type: If@1
+              description: "At least one participation period"
+              path: $.periods.Rows[0].RtId
+              operator: NotEquals
+              value: null
+              valueType: String
+              transformations:
+                # ─── Participation -> validity periods, one series per metering point ───
+                - type: Join@1
+                  description: "Each period gets the billing anchors of its metering point"
+                  path: $.periods.Rows[*]
+                  keyPath: $.Values[0]
+                  joinPath: $.anchors.Rows[*]
+                  joinKeyPath: $.Values[0]
+                  itemPath: $.anchors
+                  allowMissingKey: true
+                - type: ForEach@1
+                  description: "Validity period { rtId, from, to } of each participation period, a fresh entry per period (the node reads exactly rtId, from, to)"
+                  iterationPath: $.periods.Rows
+                  mergePath: $.entry
+                  targetPath: $.validity
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.entry.meteringPointNumber
+                      valuePath: $.key.Values[0]
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.entry.meteringPointRtId
+                      valuePath: $.key.Values[3]
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      description: "Series (rtId of the entry): the metering point itself; no anchor = no rows = one range over the participation"
+                      targetPath: $.entry.rtId
+                      valuePath: $.key.Values[3]
+                      valueType: String
+                    - type: If@1
+                      description: "Series: the first billing anchor of the metering point"
+                      path: $.key.anchors[0].RtId
+                      operator: NotEquals
+                      value: null
+                      valueType: String
+                      transformations:
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.entry.rtId
+                          valuePath: $.key.anchors[0].RtId
+                          valueType: String
+                    - type: SetPrimitiveValue@1
+                      description: "from = From as stored"
+                      targetPath: $.entry.from
+                      valuePath: $.key.Values[1]
+                      valueType: DateTime
+                    - type: If@1
+                      description: "to = To + 1 Vienna calendar day (To is the last day included; 23 or 25 hours on a clock-change day)"
+                      path: $.key.Values[2]
+                      operator: LessThan
+                      value: "9000-01-01T00:00:00Z"
+                      valueType: DateTime
+                      transformations:
+                        - type: DateTime@1
+                          description: "To as Vienna wall clock"
+                          operation: ConvertToTimeZone
+                          path: $.key.Values[2]
+                          value: Europe/Vienna
+                          targetPath: $.key.toLocal
+                        - type: DateTime@1
+                          description: "The next Vienna day"
+                          operation: AddDays
+                          path: $.key.toLocal
+                          value: 1
+                          targetPath: $.key.toLocal
+                        - type: DateTime@1
+                          description: "Back to the UTC instant"
+                          operation: ConvertFromTimeZone
+                          path: $.key.toLocal
+                          value: Europe/Vienna
+                          targetPath: $.entry.to
+                    - type: If@1
+                      description: "An open end (year 9000 or later) stays as stored"
+                      path: $.key.Values[2]
+                      operator: GreaterEqualsThan
+                      value: "9000-01-01T00:00:00Z"
+                      valueType: DateTime
+                      transformations:
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.entry.to
+                          valuePath: $.key.Values[2]
+                          valueType: DateTime
+
+                # ─── Missing ranges: one DetectStreamDataGaps@1 call (AB#9687 takes the same configuration) ───
+                # Only kWh rows count (Amount.Unit = 1, CLAUDE.md "Only kWh counts"). A series without any row in
+                # a validity period is one missing range over it.
+                - type: DetectStreamDataGaps@1
+                  description: "Missing ranges of each metering point inside its participation periods"
+                  archiveRtId: ec0000000000000000000a01
+                  rtIdsPath: $.validity[*].rtId
+                  validityPeriodsPath: $.validity
+                  fromPath: $.body.from
+                  toPath: $.body.to
+                  expectedInterval: "00:15:00"
+                  fieldFilters:
+                    - attributePath: Amount.Unit
+                      operator: Equals
+                      comparisonValue: 1
+                  targetPath: $.detection
+
+                - type: If@1
+                  description: "At least one metering point with a gap"
+                  path: $.detection.Series[0].RtId
+                  operator: NotEquals
+                  value: null
+                  valueType: String
+                  transformations:
+                    # ─── Gap ranges with their metering point ───
+                    - type: Join@1
+                      description: "Each series gets its metering point (from its validity periods)"
+                      path: $.detection.Series[*]
+                      keyPath: $.RtId
+                      joinPath: $.validity[*]
+                      joinKeyPath: $.rtId
+                      itemPath: $.points
+                    - type: ForEach@1
+                      description: "Per series: its ranges as gap entries"
+                      iterationPath: $.detection.Series
+                      targetPath: $.detection.Series
+                      transformations:
+                        - type: ForEach@1
+                          iterationPath: $.key.Ranges
+                          keyPath: $.range
+                          mergePath: $.gap
+                          targetPath: $.key.gaps
+                          transformations:
+                            - type: SetPrimitiveValue@1
+                              targetPath: $.gap.meteringPointNumber
+                              valuePath: $.key.points[0].meteringPointNumber
+                              valueType: String
+                            - type: SetPrimitiveValue@1
+                              targetPath: $.gap.meteringPointRtId
+                              valuePath: $.key.points[0].meteringPointRtId
+                              valueType: String
+                            - type: SetPrimitiveValue@1
+                              targetPath: $.gap.from
+                              valuePath: $.range.Start
+                              valueType: DateTime
+                            - type: SetPrimitiveValue@1
+                              targetPath: $.gap.to
+                              valuePath: $.range.End
+                              valueType: DateTime
+                            - type: SetPrimitiveValue@1
+                              targetPath: $.gap.missingValues
+                              valuePath: $.range.MissingCount
+                              valueType: Int
+                    - type: Flatten@1
+                      description: "One list of gap ranges"
+                      path: $.detection.Series[*].gaps[*]
+                      targetPath: $.gaps
+
+                    # ─── Open requests (AB#8137): CR_REQ_PT not finished, filtered on the server ───
+                    - type: GetQueryById@1
+                      identity: ServiceAccount  # run as the pipeline service account, not as the route caller
+                      description: "Open requests: CR_REQ_PT with Finished = false (metering point, planned, stored message)"
+                      queryRtId: ec0000000000000000000a6b
+                      targetPath: $.openProcesses
+                      fieldFilters:
+                        - attributePath: name
+                          operator: Equals
+                          comparisonValue: CR_REQ_PT
+                        - attributePath: finished
+                          operator: Equals
+                          comparisonValue: false
+                    - type: ForEach@1
+                      description: "Requested range of each open request, read from its stored message"
+                      iterationPath: $.openProcesses.Rows
+                      mergePath: $.request
+                      targetPath: $.open
+                      transformations:
+                        - type: If@1
+                          description: "A planned process is no request"
+                          path: $.key.Values[1]
+                          operator: NotEquals
+                          value: true
+                          valueType: Boolean
+                          transformations:
+                            - type: If@1
+                              description: "Only a stored message that looks like one JSON object (anything else would fail the run in WriteJson@1)"
+                              path: $.key.Values[2]
+                              operator: RegexMatch
+                              value: '^\s*\{[\s\S]*\}\s*$'
+                              valueType: String
+                              transformations:
+                                - type: WriteJson@1
+                                  description: "Parse the stored message (still not valid JSON: the run fails)"
+                                  jsonStringPath: $.key.Values[2]
+                                  targetPath: $.message
+                                - type: If@1
+                                  path: $.message.ProcessDirectory.Extension.DateTimeFromLocal.Value
+                                  operator: NotEquals
+                                  value: null
+                                  valueType: String
+                                  transformations:
+                                    - type: If@1
+                                      path: $.message.ProcessDirectory.Extension.DateTimeToLocal.Value
+                                      operator: NotEquals
+                                      value: null
+                                      valueType: String
+                                      transformations:
+                                        - type: SetPrimitiveValue@1
+                                          targetPath: $.request.meteringPointNumber
+                                          valuePath: $.key.Values[0]
+                                          valueType: String
+                                        - type: SetPrimitiveValue@1
+                                          targetPath: $.request.rtId
+                                          valuePath: $.key.RtId
+                                          valueType: String
+                                        - type: SetPrimitiveValue@1
+                                          targetPath: $.request.from
+                                          valuePath: $.message.ProcessDirectory.Extension.DateTimeFromLocal.Value
+                                          valueType: String
+                                        - type: SetPrimitiveValue@1
+                                          targetPath: $.request.to
+                                          valuePath: $.message.ProcessDirectory.Extension.DateTimeToLocal.Value
+                                          valueType: String
+                    - type: Join@1
+                      description: "Each gap range lists every open request of its metering point (no overlap check)"
+                      path: $.gaps[*]
+                      keyPath: $.meteringPointNumber
+                      joinPath: $.open[*]
+                      joinKeyPath: $.meteringPointNumber
+                      itemPath: $.openRequests
+                    - type: Project@1
+                      path: $.gaps[*].openRequests[*]
+                      clear: true
+                      fields:
+                        - path: $.rtId
+                          inclusion: true
+                        - path: $.from
+                          inclusion: true
+                        - path: $.to
+                          inclusion: true
+
+        - type: SetPipelineExecutionResult@1
+          path: $.status
+
+        # The adapter answers with the final data context verbatim (headers, principal, body): keep the answer only.
+        - type: Project@1
+          description: Shape the HTTP response body
+          clear: true
+          fields:
+            - path: $.status
+              inclusion: true
+            - path: $.message
+              inclusion: true
+            - path: $.from
+              inclusion: true
+            - path: $.to
+              inclusion: true
+            - path: $.gaps
+              inclusion: true
+
+- rtId: ec0000000000000000000d1a
+  ckTypeId: System.Communication/Pipeline-1
+  associations:
+  - roleId: System/ParentChild-1
+    targetRtId: 69c249764f1e21ff43bfb1c1
+    targetCkTypeId: System.Communication/DataFlow-1
+    attributes: []
+  - roleId: System.Communication/Executes-1
+    targetRtId: '686e0f17196fcd3c42ed8c77'
+    targetCkTypeId: System.Communication/Adapter-1
+    attributes: []
+  attributes:
+  - id: System.Communication/DeploymentState-1
+    value: 0
+  - id: System/Name-1
+    value: metering-data-gaps
+  - id: System/Description-1
+    value: >-
+      POST /meteringDataGaps (role EnergyCommunityManagement or EnergyCommunityReporting). Read-only: the gap ranges of a period [from, to) of at most 100 days, found by detect-gaps (AB#8299, AB#9585, moved to the EDA adapter by AB#9687).
+  - id: System.Communication/StatusMessage-1
+  - id: System/Enabled-1
+    value: true
+  - id: System.Communication/PipelineDefinition-1
+    value: |-
+      # /meteringDataGaps (AB#8299, AB#9585, on the EDA adapter since AB#9687, Feature AB#6021) — read-only: the
+      # exact time ranges in which participating metering points miss quarter-hour values in a period of up to
+      # 100 days. Moved from EnergyCommunity.Base (Mesh Adapter, pipeline ec0000000000000000000a68) with the same
+      # contract; the detection itself is detect-gaps (ec0000000000000000000d19), which the nightly run uses too.
+      #
+      # POST /meteringDataGaps on the EDA adapter, role EnergyCommunityManagement or EnergyCommunityReporting.
+      # Request: { "from": "2026-10-01T00:00:00+02:00", "to": "2026-11-01T00:00:00+01:00",
+      #            "meteringPointNumbers": [optional] }
+      # Answer (HTTP 200 unless the run fails):
+      #   { status, message, from, to, gaps: [ { meteringPointNumber, meteringPointRtId, from, to, missingValues,
+      #                                          openRequests: [ { rtId, from, to } ] } ] }
+      # More than 100 days: status error, gaps []. The body goes to detect-gaps unchanged; its result (already
+      # shaped by its own Project@1) replaces this data context (resultTargetPath $), so headers, principal and
+      # request body never reach the answer; the final Project@1 keeps only the five answer fields.
+      triggers:
+        - type: FromHttpRequest@2
+          path: /meteringDataGaps
+          method: Post
+          allowAnonymous: false
+          requiredRoles: [EnergyCommunityManagement, EnergyCommunityReporting]
+      transformations:
+        - type: ToPipelineDataEvent@1
+          description: "detect-gaps with the request body; its result is the answer"
+          path: $.body
+          targetPath: $.body
+          targetPipelineRtId: ec0000000000000000000d19
+          awaitResult: true
+          timeoutSeconds: 300
+          resultTargetPath: $
+        - type: SetPipelineExecutionResult@1
+          path: $.status
+        - type: Project@1
+          description: Shape the HTTP response body
+          clear: true
+          fields:
+            - path: $.status
+              inclusion: true
+            - path: $.message
+              inclusion: true
+            - path: $.from
+              inclusion: true
+            - path: $.to
+              inclusion: true
+            - path: $.gaps
+              inclusion: true
+
+# Source: _eda/request-missing-consumption-reports-pipeline.yaml (renamed nightly-requests, AB#9687)
+- rtId: 69c249a14f1e21ff43bfb1c2
+  ckTypeId: System.Communication/Pipeline-1
+  associations:
+  - roleId: System/ParentChild-1
+    targetRtId: 69c249764f1e21ff43bfb1c1
+    targetCkTypeId: System.Communication/DataFlow-1
+    attributes: []
+  - roleId: System.Communication/Executes-1
+    targetRtId: '686e0f17196fcd3c42ed8c77'
+    targetCkTypeId: System.Communication/Adapter-1
+    attributes: []
+  # AB#5511 (former AB#5743 part 2): GetPipelineConfigByWellKnownName@1 builds its
+  # GlobalConfiguration from the pipeline's Uses associations; without it a fresh tenant fails
+  # with 'EnergyCommunityConfiguration' not found (same fix as Billing 2.1.2, AB#4633).
+  - roleId: System.Communication/Uses-1
+    targetRtId: 69775cca547399077ac963a1
+    targetCkTypeId: System.Communication/EnergyCommunityConfiguration-1
+    attributes: []
+  attributes:
+  - id: System.Communication/DeploymentState-1
+    value: 0
+  - id: System/Name-1
+    value: nightly-requests
+  - id: System/Description-1
+    value: >-
+      Daily at 05:30 (trigger ec0000000000000000000d17) and POST /requestMissingConsumptionReports: the gap ranges of the Vienna days today-30 .. today-5 from detect-gaps, one CR_REQ_PT per range, at most 50 per run, metering points with an open request younger than 7 days skipped (AB#9687).
+  - id: System.Communication/StatusMessage-1
+  - id: System.Communication/PipelineDefinition-1
+    value: |-
+      # nightly-requests (AB#5511, AB#8137, AB#8961, ranges since AB#9687, Feature AB#6021) — re-requests the missing
+      # quarter-hour ranges of the last month from the grid operators, one CR_REQ_PT per gap range.
+      #
+      # Runs daily at 05:30 (PipelineTrigger ec0000000000000000000d17, state owned by the tenant) and by hand on
+      # POST /requestMissingConsumptionReports (role EnergyCommunityManagement; both run the same steps). Standard nodes
+      # only, no ExecuteCSharp@1.
+      #
+      # 1. Window: the Vienna days today-30 .. today-5 as the half-open UTC range [today-30 00:00, today-4 00:00)
+      #    (lookback 30, delay 5, decision 2026-11-27); today is never part of it. "today" comes from the clock,
+      #    or from referenceTime (tests); a referenceTime later than now is ignored (warning), the window stays on
+      #    the clock.
+      # 2. Detection: only through detect-gaps (ec0000000000000000000d19, same DataFlow, awaited), with the window
+      #    and without meteringPointNumbers: the same ranges the route /meteringDataGaps answers.
+      # 3. Plan: a metering point with an open CR_REQ_PT (Finished = false, not planned) whose StartTime is younger
+      #    than openRequestMaxAgeDays (7, counted from the real clock, never from referenceTime) is skipped in this
+      #    run; an older open request does not block. At most maxRequestsPerRun (50) ranges; the run input may only
+      #    lower it, a negative value is 0. When more ranges are eligible, the cap keeps them per metering point
+      #    chronological with the metering points by number (AB#9687 AC 9 as amended by Markus 2026-11-27,
+      #    option B: no global oldest-first order); the planned ranges are listed and sent in detect-gaps order
+      #    (series rtId, not the metering point number). The ranges beyond the cap are only counted (deferred),
+      #    not queued: a later run reconsiders a range only while it is still in the window and eligible (a range on
+      #    the oldest day of the window, or one blocked by a young open request, can age out). Skipped ranges do not count against the cap.
+      # 4. Send: per planned range one EdaStartProcess@1 CR_REQ_PT with exactly the range as from/to, stored as
+      #    Basic.Energy/EdaProcess of the metering point (like start-eda-process). A refused request is listed as
+      #    failed, the run goes on. dryRun plans the same and neither sends nor writes.
+      #
+      # Run input (route body; the scheduled run has none, every input is optional):
+      #   { "dryRun": true, "maxRequestsPerRun": 5, "referenceTime": "2026-10-20T06:00:00Z" }
+      # Answer and execution result:
+      #   { status, message, dryRun, from, to, maxRequestsPerRun, startedAt, finishedAt,
+      #     ranges: [ { meteringPointNumber, from, to, missingValues, action: request|failed|planned } ],
+      #     skippedMeteringPoints: [ { meteringPointNumber } ], deferred }
+      triggers:
+        - type: FromPipelineTriggerEvent@1
+        - type: FromHttpRequest@2
+          path: /requestMissingConsumptionReports
+          method: POST
+          # AB#9687: the route starts CR_REQ_PT at the grid operators, so it requires the role
+          # EnergyCommunityManagement (early AB#5627 phase B, like /cancelBillingDocument); a token
+          # without the role gets 403.
+          allowAnonymous: false
+          requiredRoles: [EnergyCommunityManagement]
+      transformations:
+        # ─── Configuration: the ONLY place for the defaults (README "nightly-requests") ───
+        - type: SetPrimitiveValue@1
+          description: "Flood protection: CR_REQ_PT started per run at most (ceiling; the run input may only lower it)"
+          targetPath: $.config.maxRequestsPerRun
+          value: 50
+          valueType: Int
+        - type: SetPrimitiveValue@1
+          targetPath: $.config.dryRun
+          value: false
+          valueType: Boolean
+        - type: DateTime@1
+          description: "Run start (reported with the run end: the duration of the run)"
+          operation: Now
+          targetPath: $.startedAt
+        - type: SetPrimitiveValue@1
+          description: "The clock of the window: now, or referenceTime"
+          targetPath: $.config.now
+          valuePath: $.startedAt
+          valueType: DateTime
+
+        # ─── Run input (optional; read only inside If@1, so the scheduled run logs nothing) ───
+        - type: If@1
+          description: "Input: dryRun"
+          path: $.body.dryRun
+          operator: NotEquals
+          value: null
+          valueType: Boolean
+          transformations:
+            - type: SetPrimitiveValue@1
+              targetPath: $.config.dryRun
+              valuePath: $.body.dryRun
+              valueType: Boolean
+        - type: If@1
+          description: "Input: referenceTime (tests: the day the window is computed from; never later than now)"
+          path: $.body.referenceTime
+          operator: NotEquals
+          value: null
+          valueType: String
+          transformations:
+            - type: If@1
+              description: "A referenceTime up to now moves the window"
+              path: $.body.referenceTime
+              operator: LessEqualsThan
+              valuePath: $.startedAt
+              valueType: DateTime
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.config.now
+                  valuePath: $.body.referenceTime
+                  valueType: DateTime
+            - type: If@1
+              description: "A referenceTime later than now is ignored: the window stays on the clock"
+              path: $.body.referenceTime
+              operator: GreaterThan
+              valuePath: $.startedAt
+              valueType: DateTime
+              transformations:
+                - type: Logger@1
+                  level: Warning
+                  message: "nightly-requests (AB#9687): referenceTime lies in the future and is ignored; the window follows the clock"
+                  attributes:
+                    - name: ReferenceTime
+                      valuePath: $.body.referenceTime
+        - type: If@1
+          description: "Input: maxRequestsPerRun"
+          path: $.body.maxRequestsPerRun
+          operator: NotEquals
+          value: null
+          valueType: Int
+          transformations:
+            - type: If@1
+              description: "The run input may only lower the cap"
+              path: $.body.maxRequestsPerRun
+              operator: LessThan
+              valuePath: $.config.maxRequestsPerRun
+              valueType: Int
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.config.maxRequestsPerRun
+                  valuePath: $.body.maxRequestsPerRun
+                  valueType: Int
+            - type: If@1
+              description: "A negative cap is 0"
+              path: $.config.maxRequestsPerRun
+              operator: LessThan
+              value: 0
+              valueType: Int
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.config.maxRequestsPerRun
+                  value: 0
+                  valueType: Int
+
+        # ─── Window: Vienna days today-30 .. today-5 as [from, to) in UTC ───
+        - type: DateTime@1
+          description: "Now as Vienna wall clock"
+          operation: ConvertToTimeZone
+          path: $.config.now
+          value: Europe/Vienna
+          targetPath: $.window.nowLocal
+        - type: DateTime@1
+          description: "Today 00:00 in Vienna"
+          operation: StartOfDay
+          path: $.window.nowLocal
+          targetPath: $.window.todayLocal
+        - type: DateTime@1
+          description: "Window start: today-30 (lookback 30 days)"
+          operation: AddDays
+          path: $.window.todayLocal
+          value: -30
+          targetPath: $.window.fromLocal
+        - type: DateTime@1
+          description: "Window end (exclusive): today-4 00:00, so today-5 is the last day checked (delay 5 days)"
+          operation: AddDays
+          path: $.window.todayLocal
+          value: -4
+          targetPath: $.window.toLocal
+        - type: DateTime@1
+          description: "Window start as UTC instant"
+          operation: ConvertFromTimeZone
+          path: $.window.fromLocal
+          value: Europe/Vienna
+          targetPath: $.from
+        - type: DateTime@1
+          description: "Window end as UTC instant"
+          operation: ConvertFromTimeZone
+          path: $.window.toLocal
+          value: Europe/Vienna
+          targetPath: $.to
+        - type: DateTime@1
+          description: "openRequestMaxAgeDays = 7 from the real clock (never referenceTime): an open CR_REQ_PT started after now-7 days skips its metering point, an older one does not block"
+          operation: AddDays
+          path: $.startedAt
+          value: -7
+          targetPath: $.window.openSince
+
+        # ─── Detection: only through detect-gaps (awaited, same DataFlow) ───
+        - type: SetPrimitiveValue@1
+          targetPath: $.request.from
+          valuePath: $.from
+          valueType: String
+        - type: SetPrimitiveValue@1
+          targetPath: $.request.to
+          valuePath: $.to
+          valueType: String
+        - type: ToPipelineDataEvent@1
+          description: "detect-gaps over the window, every participating metering point"
+          path: $.request
+          targetPath: $.body
+          targetPipelineRtId: ec0000000000000000000d19
+          awaitResult: true
+          timeoutSeconds: 300
+          resultTargetPath: $.detection
+        - type: SetPrimitiveValue@1
+          targetPath: $.status
+          valuePath: $.detection.status
+          valueType: String
+        - type: SetPrimitiveValue@1
+          targetPath: $.message
+          valuePath: $.detection.message
+          valueType: String
+        - type: WriteJson@1
+          jsonString: "[]"
+          targetPath: $.ranges
+        - type: WriteJson@1
+          jsonString: "[]"
+          targetPath: $.skippedMeteringPoints
+        - type: SetPrimitiveValue@1
+          targetPath: $.deferred
+          value: 0
+          valueType: Int
+        - type: If@1
+          description: "detect-gaps refused the window: nothing is planned or sent"
+          path: $.status
+          operator: NotEquals
+          value: ok
+          valueType: String
+          transformations:
+            - type: Logger@1
+              level: Error
+              messagePath: $.message
+              attributes:
+                - name: Pipeline
+                  value: nightly-requests
+        - type: If@1
+          description: "At least one gap range"
+          path: $.detection.gaps[0].meteringPointNumber
+          operator: NotEquals
+          value: null
+          valueType: String
+          transformations:
+            # ─── Skip: metering points with a young open CR_REQ_PT (matched by number, no overlap check) ───
+            - type: GetQueryById@1
+              identity: ServiceAccount
+              description: "Open CR_REQ_PT started within openRequestMaxAgeDays (metering point, planned, stored message)"
+              queryRtId: ec0000000000000000000a6b
+              targetPath: $.openProcesses
+              fieldFilters:
+                - attributePath: name
+                  operator: Equals
+                  comparisonValue: CR_REQ_PT
+                - attributePath: finished
+                  operator: Equals
+                  comparisonValue: false
+                - attributePath: startTime
+                  operator: GreaterThan
+                  comparisonValuePath: $.window.openSince
+            - type: ForEach@1
+              description: "Metering points of the young open requests (a planned process is no request)"
+              iterationPath: $.openProcesses.Rows
+              mergePath: $.young
+              targetPath: $.youngOpen
+              transformations:
+                - type: If@1
+                  path: $.key.Values[1]
+                  operator: NotEquals
+                  value: true
+                  valueType: Boolean
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.young.meteringPointNumber
+                      valuePath: $.key.Values[0]
+                      valueType: String
+            - type: Join@1
+              description: "Each gap range gets the young open requests of its metering point"
+              path: $.detection.gaps[*]
+              keyPath: $.meteringPointNumber
+              joinPath: $.youngOpen[*]
+              joinKeyPath: $.meteringPointNumber
+              itemPath: $.youngOpen
+            - type: ForEach@1
+              description: "Eligible ranges: no young open request on the metering point"
+              iterationPath: $.detection.gaps
+              mergePath: $.range
+              targetPath: $.eligible
+              transformations:
+                - type: If@1
+                  path: $.key.youngOpen[0].meteringPointNumber
+                  operator: Equals
+                  value: null
+                  valueType: String
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.range.meteringPointNumber
+                      valuePath: $.key.meteringPointNumber
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.range.from
+                      valuePath: $.key.from
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.range.to
+                      valuePath: $.key.to
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.range.missingValues
+                      valuePath: $.key.missingValues
+                      valueType: Int
+                    - type: SetPrimitiveValue@1
+                      description: "Counted by SumAggregation@1"
+                      targetPath: $.range.one
+                      value: 1
+                      valueType: Int
+                    - type: SetPrimitiveValue@1
+                      description: "Position in the plan; ranked below only when more ranges than the cap are eligible"
+                      targetPath: $.range.rank
+                      value: 0
+                      valueType: Int
+            - type: ForEach@1
+              description: "Skipped: the metering points with a young open request"
+              iterationPath: $.detection.gaps
+              mergePath: $.skip
+              targetPath: $.skipped
+              transformations:
+                - type: If@1
+                  path: $.key.youngOpen[0].meteringPointNumber
+                  operator: NotEquals
+                  value: null
+                  valueType: String
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.skip.meteringPointNumber
+                      valuePath: $.key.meteringPointNumber
+                      valueType: String
+            - type: Distinct@1
+              description: "Each skipped metering point once"
+              path: $.skipped
+              distinctValuePath: $.meteringPointNumber
+              targetPath: $.skippedMeteringPoints
+            - type: SumAggregation@1
+              description: "Eligible ranges"
+              targetPath: $.counts.eligible
+              aggregations:
+                - path: $.eligible[*]
+                  filterPath: null
+                  comparisonValue: null
+                  aggregationPath: $.one
+                  value: 1
+
+            # ─── Cap: rank only when more ranges are eligible than the cap allows ───
+            # No node sorts or yields an item index, so a range's position is the number of eligible ranges before
+            # it: a smaller metering point number, or the same metering point and an earlier from. O(n^2) node
+            # iterations, only above the cap (normal operation: fewer gaps than the cap, nothing is ranked).
+            - type: If@1
+              description: "More eligible ranges than the cap"
+              path: $.counts.eligible
+              operator: GreaterThan
+              valuePath: $.config.maxRequestsPerRun
+              valueType: Int
+              transformations:
+                - type: ForEach@1
+                  description: "Rank of each eligible range"
+                  iterationPath: $.eligible
+                  targetPath: $.eligible
+                  transformations:
+                    - type: ForEach@1
+                      description: "The eligible ranges before this one"
+                      iterationPath: $.full.eligible
+                      keyPath: $.other
+                      mergePath: $.before
+                      targetPath: $.key.before
+                      transformations:
+                        - type: If@1
+                          description: "Metering point with a smaller number"
+                          path: $.other.meteringPointNumber
+                          operator: LessThan
+                          valuePath: $.full.key.meteringPointNumber
+                          valueType: String
+                          transformations:
+                            - type: SetPrimitiveValue@1
+                              targetPath: $.before.one
+                              value: 1
+                              valueType: Int
+                        - type: If@1
+                          description: "Same metering point"
+                          path: $.other.meteringPointNumber
+                          operator: Equals
+                          valuePath: $.full.key.meteringPointNumber
+                          valueType: String
+                          transformations:
+                            - type: If@1
+                              description: "Earlier range"
+                              path: $.other.from
+                              operator: LessThan
+                              valuePath: $.full.key.from
+                              valueType: DateTime
+                              transformations:
+                                - type: SetPrimitiveValue@1
+                                  targetPath: $.before.one
+                                  value: 1
+                                  valueType: Int
+                    - type: SumAggregation@1
+                      targetPath: $.key.rank
+                      aggregations:
+                        - path: $.key.before[*]
+                          filterPath: null
+                          comparisonValue: null
+                          aggregationPath: $.one
+                          value: 1
+                    - type: Project@1
+                      fields:
+                        - path: $.key.before
+
+            - type: ForEach@1
+              description: "Planned: the eligible ranges within the cap"
+              iterationPath: $.eligible
+              mergePath: $.plan
+              targetPath: $.planned
+              transformations:
+                - type: If@1
+                  path: $.key.rank
+                  operator: LessThan
+                  valuePath: $.full.config.maxRequestsPerRun
+                  valueType: Int
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.plan.meteringPointNumber
+                      valuePath: $.key.meteringPointNumber
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.plan.from
+                      valuePath: $.key.from
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.plan.to
+                      valuePath: $.key.to
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.plan.missingValues
+                      valuePath: $.key.missingValues
+                      valueType: Int
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.plan.one
+                      value: 1
+                      valueType: Int
+            - type: SumAggregation@1
+              description: "Not planned in this run: eligible minus planned (a count, not kept for a later run)"
+              targetPath: $.deferred
+              aggregations:
+                - path: $.eligible[*]
+                  filterPath: null
+                  comparisonValue: null
+                  aggregationPath: $.one
+                  value: 1
+                - path: $.planned[*]
+                  filterPath: null
+                  comparisonValue: null
+                  aggregationPath: $.one
+                  value: -1
+            - type: ConvertDataType@1
+              description: "deferred as a whole number (SumAggregation@1 yields a decimal, e.g. 15.0)"
+              path: $.deferred
+              targetPath: $.deferred
+              valueType: Int
+
+            # ─── Dry run: the plan is the answer ───
+            - type: If@1
+              description: "dryRun: list the plan, send and write nothing"
+              path: $.config.dryRun
+              operator: Equals
+              value: true
+              valueType: Boolean
+              transformations:
+                - type: ForEach@1
+                  iterationPath: $.planned
+                  mergePath: $.outcome
+                  targetPath: $.ranges
+                  transformations:
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.outcome.meteringPointNumber
+                      valuePath: $.key.meteringPointNumber
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.outcome.from
+                      valuePath: $.key.from
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.outcome.to
+                      valuePath: $.key.to
+                      valueType: String
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.outcome.missingValues
+                      valuePath: $.key.missingValues
+                      valueType: Int
+                    - type: SetPrimitiveValue@1
+                      targetPath: $.outcome.action
+                      value: planned
+                      valueType: String
+
+            # ─── Send: one CR_REQ_PT per planned range ───
+            - type: If@1
+              description: "Not a dry run: send"
+              path: $.config.dryRun
+              operator: Equals
+              value: false
+              valueType: Boolean
+              transformations:
+                - type: If@1
+                  description: "At least one planned range (an empty $.planned would make TransformString@1 warn and stop)"
+                  path: $.planned[0].meteringPointNumber
+                  operator: NotEquals
+                  value: null
+                  valueType: String
+                  transformations:
+                    - type: GetPipelineConfigByWellKnownName@1
+                      wellKnownName: "EnergyCommunityConfiguration"
+                      targetPath: $.conf
+                    - type: SetPrimitiveValue@1
+                      description: "Partner id (sender of every request)"
+                      targetPath: $.partnerId
+                      valuePath: $.conf.partnerId
+                      valueType: String
+                    - type: Project@1
+                      fields:
+                        - path: $.conf
+                    - type: TransformString@1
+                      description: "Receiver: the grid operator, the first 8 characters of the metering point number"
+                      path: $.planned[*]
+                      sourcePath: $.meteringPointNumber
+                      targetPath: $.receiver
+                      operation: SubstringFromStart
+                      length: 8
+                    - type: ForEach@1
+                      description: "One CR_REQ_PT per planned range"
+                      maxDegreeOfParallelism: 1
+                      iterationPath: $.planned
+                      mergePath: $.outcome
+                      targetPath: $.ranges
+                      transformations:
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.outcome.meteringPointNumber
+                          valuePath: $.key.meteringPointNumber
+                          valueType: String
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.outcome.from
+                          valuePath: $.key.from
+                          valueType: String
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.outcome.to
+                          valuePath: $.key.to
+                          valueType: String
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.outcome.missingValues
+                          valuePath: $.key.missingValues
+                          valueType: Int
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.outcome.action
+                          value: failed
+                          valueType: String
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.requestData.processName
+                          value: "CR_REQ_PT"
+                          valueType: String
+                        - type: FormatString@1
+                          targetPath: $.requestData.comment
+                          format: "Request missing consumption data for {$.key.meteringPointNumber} from {$.key.from} to {$.key.to} (gap range, AB#9687)"
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.requestData.processData.receiver
+                          valuePath: $.key.receiver
+                          valueType: String
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.requestData.processData.sender
+                          valuePath: $.full.partnerId
+                          valueType: String
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.requestData.processData.meteringPoint
+                          valuePath: $.key.meteringPointNumber
+                          valueType: String
+                        - type: SetPrimitiveValue@1
+                          description: "Exactly the gap range, not day bounds"
+                          targetPath: $.requestData.processData.from
+                          valuePath: $.key.from
+                          valueType: String
+                        - type: SetPrimitiveValue@1
+                          targetPath: $.requestData.processData.to
+                          valuePath: $.key.to
+                          valueType: String
+                        - type: EdaStartProcess@1
+                          path: $.requestData
+                          targetPath: $.request
+                        - type: If@1
+                          description: "EDA accepted the request: store it as EdaProcess of the metering point"
+                          path: $.request.IsSuccess
+                          operator: Equals
+                          value: true
+                          valueType: Boolean
+                          transformations:
+                            - type: SetPrimitiveValue@1
+                              targetPath: $.outcome.action
+                              value: request
+                              valueType: String
+                            - type: CreateUpdateInfo@1
+                              targetPath: $.update
+                              targetValueKind: Array
+                              updateKind: INSERT
+                              ckTypeId: Basic.Energy/EdaProcess
+                              rtIdPath: $.rtId
+                              generateRtId: true
+                              attributeUpdates:
+                                - attributeName: Name
+                                  attributeValueType: String
+                                  value: "CR_REQ_PT"
+                                - attributeName: Description
+                                  attributeValueType: String
+                                  valuePath: $.requestData.comment
+                                - attributeName: ConversationId
+                                  attributeValueType: String
+                                  valuePath: $.request.Message.ProcessDirectory.ConversationId
+                                - attributeName: Finished
+                                  attributeValueType: Boolean
+                                  value: false
+                                - attributeName: StartTime
+                                  attributeValueType: DateTime
+                                  valuePath: $.request.Message.MarketParticipantDirectory.RoutingHeader.DocumentCreationDateTime
+                                - attributeName: Sender
+                                  attributeValueType: String
+                                  valuePath: $.requestData.processData.sender
+                                - attributeName: Receiver
+                                  attributeValueType: String
+                                  valuePath: $.requestData.processData.receiver
+                                - attributeName: MeteringPointNumber
+                                  attributeValueType: String
+                                  valuePath: $.requestData.processData.meteringPoint
+                                - attributeName: Planned
+                                  attributeValueType: Boolean
+                                  value: false
+                                - attributeName: RawMessage
+                                  attributeValueType: String
+                                  valuePath: $.request.Message
+                            - type: GetRtEntitiesByType@1
+                              description: The metering point the process is about
+                              identity: ServiceAccount
+                              ckTypeId: Basic.Energy/MeteringPoint
+                              targetPath: $.meteringPoint
+                              take: 2
+                              fieldFilters:
+                                - attributePath: MeteringPointNumber
+                                  operator: Equals
+                                  comparisonValuePath: $.requestData.processData.meteringPoint
+                            - type: If@1
+                              description: exactly one metering point carries the number
+                              path: $.meteringPoint.Items[1].RtId
+                              operator: Equals
+                              value: null
+                              valueType: String
+                              transformations:
+                                - type: If@1
+                                  description: a metering point carries the number
+                                  path: $.meteringPoint.Items[0].RtId
+                                  operator: NotEquals
+                                  value: null
+                                  valueType: String
+                                  transformations:
+                                    - type: CreateAssociationUpdate@1
+                                      description: Relate the process to its metering point
+                                      targetPath: $.relation
+                                      targetValueKind: Array
+                                      updateKind: CREATE
+                                      originRtIdPath: $.update[0].RtEntity.RtId
+                                      originCkTypeId: Basic.Energy/EdaProcess
+                                      targetRtIdPath: $.meteringPoint.Items[0].RtId
+                                      targetCkTypeIdPath: $.meteringPoint.Items[0].CkTypeId
+                                      associationRoleId: System/Related
+                            - type: ApplyChanges@2
+                              identity: ServiceAccount
+                              entityUpdatesPath: $.update
+                              associationUpdatesPath: $.relation
+                        - type: If@1
+                          description: "EDA refused the request: no process; the range is found again in the next run"
+                          path: $.outcome.action
+                          operator: Equals
+                          value: failed
+                          valueType: String
+                          transformations:
+                            - type: Logger@1
+                              level: Warning
+                              message: "nightly-requests (AB#9687): EDA did not accept a CR_REQ_PT; the range is listed with action failed in the execution result"
+                              attributes:
+                                - name: MeteringPoint
+                                  valuePath: $.key.meteringPointNumber
+                                - name: From
+                                  valuePath: $.key.from
+                                - name: To
+                                  valuePath: $.key.to
+
+        # ─── Result: bounded by the cap (ranges), the skipped metering points and the deferred count ───
+        - type: SetPrimitiveValue@1
+          targetPath: $.dryRun
+          valuePath: $.config.dryRun
+          valueType: Boolean
+        - type: SetPrimitiveValue@1
+          targetPath: $.maxRequestsPerRun
+          valuePath: $.config.maxRequestsPerRun
+          valueType: Int
+        - type: DateTime@1
+          description: "Run end (finishedAt - startedAt = duration of the run)"
+          operation: Now
+          targetPath: $.finishedAt
+        - type: Project@1
+          description: "Answer and execution result: only the result fields"
+          clear: true
+          fields:
+            - path: $.status
+              inclusion: true
+            - path: $.message
+              inclusion: true
+            - path: $.dryRun
+              inclusion: true
+            - path: $.from
+              inclusion: true
+            - path: $.to
+              inclusion: true
+            - path: $.maxRequestsPerRun
+              inclusion: true
+            - path: $.startedAt
+              inclusion: true
+            - path: $.finishedAt
+              inclusion: true
+            - path: $.ranges
+              inclusion: true
+            - path: $.skippedMeteringPoints
+              inclusion: true
+            - path: $.deferred
+              inclusion: true
+        - type: SetPipelineExecutionResult@1
+          path: $
+
+# AB#5511: daily run of the gap detection. Ships DISABLED: System/Enabled is owned by the
+# tenant, so neither a fresh install nor UpdateBlueprint -m Merge switches it on; the operator
+# enables it per tenant after the reviewed dry run (README, nightly-requests "First run").
+# 05:30 = after request-low-quality-data (05:00). The hour is read in the local time of the bot
+# service host. AB#9687: same rtId, cron and target pipeline (renamed nightly-requests).
+- rtId: ec0000000000000000000d17
+  ckTypeId: System.Communication/PipelineTrigger-1
+  associations:
+  - roleId: System/ParentChild-1
+    targetRtId: 69c249764f1e21ff43bfb1c1
+    targetCkTypeId: System.Communication/DataFlow-1
+    attributes: []
+  - roleId: System.Communication/Triggers-1
+    targetRtId: 69c249a14f1e21ff43bfb1c2
+    targetCkTypeId: System.Communication/Pipeline-1
+    attributes: []
+  attributes:
+  - id: System.Communication/DeploymentState-1
+    value: 0
+  - id: System/Name-1
+    value: request-missing-consumption-reports
+  - id: System/Enabled-1
+    value: false
+  - id: System.Bot/CronExpression-1
+    value: 0 30 5 * * *
