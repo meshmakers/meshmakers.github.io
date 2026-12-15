@@ -1,0 +1,120 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# System.Ai 4.16: the decision register on a MeshBoard - the open decision requests by deadline. The register
+# itself (REST channel System.Ai/DecisionRegister of the AI service) writes the requests; this file seeds only the board
+# and its query.
+dependencies:
+  - System.Ai-[4.16,5.0)
+  - System.UI-[2.2,3.0)
+entities:
+  # Every DecisionRequest, earliest deadline first; the widget shows the open ones.
+  - rtId: 6a27aa510000000000000060
+    ckTypeId: System/SimpleRtQuery
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'decision-requests'
+    - id: System/Description
+      value: 'Every decision request of the decision register, earliest deadline first; the board shows the open ones.'
+    - id: System/Query.CkTypeId
+      value: 'System.Ai/DecisionRequest'
+    - id: System/Query.Columns
+      value:
+      # rtId: the row action "Open decision" hands it to Refinery Studio (Home > Decisions?request=<rtId>); no column shows it.
+      - rtId
+      - deadline
+      - title
+      - requestRef
+      - deciders[*]
+      - blockedWorkItems
+      - state
+      - answeredBy
+      - answeredAt
+    - id: System/Query.Sorting
+      value:
+      - ckRecordId: System/SortOrderItem
+        attributes:
+        - id: System/AttributePath
+          value: 'deadline'
+        - id: System/SortOrder
+          value: 1
+    - id: System/Query.FieldFilter
+      value: []
+    - id: System/Query.NavigationFilterMode
+      value: 0
+
+  - rtId: 6a27aa510000000000000061
+    ckTypeId: System.UI/Dashboard
+    rtWellKnownName: open-decisions
+    associations: []
+    attributes:
+    - id: System/Name
+      value: 'Open decisions'
+    - id: System/Description
+      value: |-
+        The decisions agents need from a person, earliest deadline first, with the tracker comment that asks each question.
+        ---MESHBOARD_VARIABLES---
+        {"timeZoneMode":"utc","navigation":{"pinned":true,"order":4}}
+    - id: System.UI/Dashboard.Columns
+      value: 6
+    - id: System.UI/Dashboard.RowHeight
+      value: 200
+    - id: System.UI/Dashboard.Gap
+      value: 16
+
+  - rtId: 6a27aa510000000000000062
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000061
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'How to answer'
+    - id: System.UI/DashboardWidget.Type
+      value: 'markdown'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 1
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 1
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'static'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: ''
+    - id: System.UI/DashboardWidget.Config
+      value: '{"content":"**Open decisions, earliest deadline first.** The question, its context and the options are in the tracker comment of *Question* (`AB#<work item>/c<comment>`).\n\n**Answer in Refinery Studio: Home > Decisions**, signed in as one of the named *Deciders*. *Open decision* on a row opens that decision there. Tokens of octo-cli, the MCP device login, agents and clients cannot record an answer.","padding":"12px"}'
+
+  - rtId: 6a27aa510000000000000063
+    ckTypeId: System.UI/DashboardWidget
+    associations:
+    - roleId: System/ParentChild
+      targetRtId: 6a27aa510000000000000061
+      targetCkTypeId: System.UI/Dashboard
+      attributes: []
+    attributes:
+    - id: System/Name
+      value: 'Open decisions by deadline'
+    - id: System.UI/DashboardWidget.Type
+      value: 'table'
+    - id: System.UI/DashboardWidget.Col
+      value: 1
+    - id: System.UI/DashboardWidget.Row
+      value: 2
+    - id: System.UI/DashboardWidget.ColSpan
+      value: 6
+    - id: System.UI/DashboardWidget.RowSpan
+      value: 3
+    - id: System.UI/DashboardWidget.DataSourceType
+      value: 'systemQuery'
+    - id: System.UI/DashboardWidget.DataSourceCkTypeId
+      value: ''
+    - id: System.UI/DashboardWidget.DataSourceRtId
+      value: '6a27aa510000000000000060'
+    - id: System.UI/DashboardWidget.Config
+      value: '{"columns":[{"field":"deadline","title":"Deadline","dataType":"date"},{"field":"title","title":"Decision"},{"field":"requestRef","title":"Question"},{"field":"deciders[*]","title":"Deciders"},{"field":"blockedWorkItems","title":"Blocks"}],"filters":[{"attributePath":"state","operator":"EQUALS","comparisonValue":"OPEN"}],"pageSize":20,"sortable":true,"rowAction":{"label":"Open decision"},"description":"Overdue when the deadline is past. Question = the tracker comment with the full question and options.","queryName":"decision-requests","queryRtId":"6a27aa510000000000000060","queryFamily":"runtime"}'
