@@ -1,0 +1,19 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# AB#10849 (System.Ai.Knowledge 1.5.0, Feature AB#10091, decision Odin 2026-12-12): the role of the people who curate
+# the tenant's knowledge pages. Since System.Ai 4.23.0 no person writes a KnowledgePage through generic GraphQL, REST,
+# CLI or ImportRt (writeAccess admits only the channels System.Ai/KnowledgeTools and System.Ai/KnowledgeCuration). The
+# curator actions (setting the status of a page, e.g. Verified, with octo-cli SetKnowledgePageStatus) go through the AI
+# service endpoint POST /{tenantId}/v1/knowledgePages/{slug}/status, which admits only a person's own token that carries
+# this role. The seed grants the role to nobody: a tenant administrator adds the curators to it. The role grants no
+# other right (no data permission, no API policy).
+dependencies:
+  - System.Identity-[3.0,4.0)
+entities:
+  - rtId: '67a1000000000000000b1c2c'
+    ckTypeId: System.Identity/Role
+    rtWellKnownName: KnowledgeCurator
+    attributes:
+      - id: System/Name
+        value: KnowledgeCurator
+      - id: System.Identity/NormalizedName
+        value: KNOWLEDGECURATOR
