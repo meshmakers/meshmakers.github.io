@@ -1,0 +1,52 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# AB#10855 (System.Ai.Knowledge 1.5.0, Feature AB#10091): knowledge page proposals are read only through the AI service.
+#
+# Invariant: a KnowledgePageProposal (a person's proposal text, who proposed it, the curator's decision) is read and
+# written only by the AI service (API /{tenantId}/v1/knowledgeProposals); its proposer sees their own proposals, a
+# KnowledgeCurator sees every proposal, nobody else sees any. A non-system caller of the asset repository (GraphQL, REST,
+# MCP CK tools, RT export and import) can neither see nor change a proposal, and a hidden proposal answers exactly like a
+# missing one.
+#
+# How: as the AiRuntimeDataPolicy of System.Ai.Default (AB#10115) - a data policy over the type whose data permission NO
+# ROLE holds. The engine classifies a type a policy targets but no grant matches as Denied for every non-system caller.
+# The AI service reads and writes proposals on a system session and filters by the caller's sub and role itself; the
+# writeAccess channel of the type (System.Ai/KnowledgeProposals) refuses every generic write as well.
+#
+# PolicyEnforcementMode and PolicyScope are tenant-owned (System.Identity 2.23.0): Enforce (0) and All (0) from the first
+# release. Known limitation: a tenant administrator with identity.administration can switch the policy to AuditOnly or
+# delete it; the writeAccess block still refuses generic writes, and the proposal API refuses to work (409) while the
+# policy is missing or not enforced.
+#
+# rtIds 67a1...0b1c2d / 67a1...0b1c2e.
+dependencies:
+  - System.Identity-[3.0,4.0)
+entities:
+  - rtId: '67a1000000000000000b1c2d'
+    ckTypeId: System.Identity/DataPermission
+    rtWellKnownName: KnowledgeProposalDataPermission
+    attributes:
+      - id: System.Identity/PermissionId
+        value: ai.knowledge.proposals
+      - id: System/Description
+        value: Read, write and delete access to every knowledge page proposal of the tenant through the generic APIs. No role holds it; proposals are read and written only through the AI service API, which shows a proposal to its proposer and to the KnowledgeCurator role.
+
+  - rtId: '67a1000000000000000b1c2e'
+    ckTypeId: System.Identity/DataPolicy
+    rtWellKnownName: KnowledgeProposalDataPolicy
+    attributes:
+      - id: System.Identity/TargetCkTypeIds
+        value:
+          - System.Ai/KnowledgePageProposal
+      - id: System.Identity/PolicyActions
+        value:
+          - Read
+          - Write
+          - Delete
+      - id: System.Identity/PolicyScope
+        value: 0
+      - id: System.Identity/PolicyEnforcementMode
+        value: 0
+    associations:
+      - roleId: System.Identity/PolicyPermission
+        targetRtId: '67a1000000000000000b1c2d'
+        targetCkTypeId: System.Identity/DataPermission
