@@ -1,0 +1,116 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+- Basic.Energy-[2.0,3.0)
+- EnergyCommunity-[5.0,6.0)
+- System.Communication-[4.5,5.0)
+- System.Bot-[3.1,4.0)
+- System.UI-[2.4,3.0)
+
+# The three queries backing the EDA cockpit MeshBoard below.
+# Part of the EnergyCommunity.EdaIntegration blueprint — see blueprint.yaml for the full file list.
+entities:
+
+# ─── EDA cockpit MeshBoard (AB#4578, Board 3) ────────────────────────────
+# System.UI/Dashboard `energy-community-eda` + widgets. Mirrors the voest-app
+# EDA cockpit (voest-app/data/_meshboards/voest-cockpit.yaml). Requires the
+# service-managed System.UI CK model (octo-platform-services). Widgets bind to
+# the three queries below by rtId — the queries MUST exist before the board
+# (they are seeded in this same file, above the board, so blueprint import
+# resolves them). The EDA-process tables render empty until EDA ingest creates
+# Basic.Energy/EdaProcess entities — that is expected on a fresh tenant.
+
+# List query over Basic.Energy/EdaProcess (mirrors voest meshboard-processes).
+- rtId: ec0000000000000000000d01
+  ckTypeId: System/SimpleRtQuery-1
+  associations: []
+  attributes:
+  - id: System/Name-1
+    value: eda-processes
+  - id: System/Description-1
+    value: ''
+  - id: System/Query.CkTypeId-1
+    value: Basic.Energy/EdaProcess
+  - id: System/Query.Columns-1
+    value:
+    - name
+    - description
+    - info
+    - startTime
+    - finished
+    - success
+    - meteringPointNumber
+  - id: System/Query.Sorting-1
+    value:
+    - ckRecordId: System/SortOrderItem-1
+      attributes:
+      - id: System/AttributePath-1
+        value: startTime
+      - id: System/SortOrder-1
+        value: 1
+  - id: System/Query.FieldFilter-1
+    value: []
+  - id: System/Query.NavigationFilterMode-1
+    value: 0
+
+# The same list, newest process first, for the widget "Prozesse mit Fehler" (AB#10206). A table widget sends
+# no sort for a stored query, so the order is the query's own; "Offene Prozesse" stays on d01, oldest first.
+- rtId: ec0000000000000000000d08
+  ckTypeId: System/SimpleRtQuery-1
+  associations: []
+  attributes:
+  - id: System/Name-1
+    value: eda-processes-failed
+  - id: System/Description-1
+    value: ''
+  - id: System/Query.CkTypeId-1
+    value: Basic.Energy/EdaProcess
+  - id: System/Query.Columns-1
+    value:
+    - name
+    - description
+    - info
+    - startTime
+    - finished
+    - success
+    - meteringPointNumber
+  - id: System/Query.Sorting-1
+    value:
+    - ckRecordId: System/SortOrderItem-1
+      attributes:
+      - id: System/AttributePath-1
+        value: startTime
+      - id: System/SortOrder-1
+        value: 2
+  - id: System/Query.FieldFilter-1
+    value: []
+  - id: System/Query.NavigationFilterMode-1
+    value: 0
+
+# Grouping query for the metering-point state donut: COUNT of state grouped by state only (AB#10208).
+# The donut draws one slice per row, so a second group-by column (the voest original also groups by
+# carrierType) shows a state once per carrier type.
+- rtId: ec0000000000000000000d06
+  ckTypeId: System/GroupingAggregationRtQuery-1
+  associations: []
+  attributes:
+  - id: System/Name-1
+    value: eda-meteringpoint-state
+  - id: System/Description-1
+    value: ''
+  - id: System/Query.CkTypeId-1
+    value: Basic.Energy/MeteringPoint
+  - id: System/Query.GroupByColumns-1
+    value:
+    - state
+  - id: System/AggregationQueryColumns-1
+    value:
+    - ckRecordId: System/AggregationQueryColumn-1
+      attributes:
+      - id: System/AttributePath-1
+        value: state
+      - id: System/AggregationType-1
+        value: 0
+  - id: System/Query.FieldFilter-1
+    value: []
+  - id: System/Query.NavigationFilterMode-1
+    value: 0
