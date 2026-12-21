@@ -1,0 +1,21 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+# AB#11295 (System.Ai.Knowledge 1.7.0, Feature AB#11219, decision Mimir/Odin 2026-12-18): the role of the knowledge lint
+# service account knowledge-linter (lint.yaml), its only holder. The default reader rule of the engine admits it for
+# exactly System.Ai/KnowledgePage and System.Ai/KnowledgePageVersion (DataPermissions:DefaultReaders:RolesByType), so in
+# Enforce the lint (knowledge_list_platform_updates) and the nightly platform-update adoption
+# (knowledge_adopt_platform_updates) keep reading the pages they check, and nothing else: no other System.Ai type (agent
+# hosts, session commands), no domain type. Not TenantReader (every open type) and not a System.Ai model role (every
+# System.Ai type). The seed assigns it to nobody here: knowledge-linter declares it in AssignedRoleNames, and the
+# communication controller's reconcile gives the client exactly that role. The role grants no other right (no data
+# permission, no API policy); a tenant administrator should not give it to a person.
+dependencies:
+  - System.Identity-[3.0,4.0)
+entities:
+  - rtId: '67a1000000000000000b1c31'
+    ckTypeId: System.Identity/Role
+    rtWellKnownName: KnowledgeLinter
+    attributes:
+      - id: System/Name
+        value: KnowledgeLinter
+      - id: System.Identity/NormalizedName
+        value: KNOWLEDGELINTER
