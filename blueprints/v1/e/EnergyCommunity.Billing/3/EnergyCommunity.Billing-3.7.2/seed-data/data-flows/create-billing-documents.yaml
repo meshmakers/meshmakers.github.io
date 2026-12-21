@@ -1,0 +1,1279 @@
+$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+dependencies:
+- EnergyCommunity-[5.0,6.0)
+- Basic.Energy-[2.0,3.0)
+# 3.31 floor, not 3.26: the send pipelines below read BankAccountIban, BankAccountHolder
+# and EmailFooterImage off EnergyCommunityConfiguration. On 3.26 those attributes simply do
+# not exist, and the resolver cannot tell an attribute the model never declared from one an
+# operator left blank - it substitutes nothing and warns, so offene-abrechnung asks a member
+# to pay into an empty account. Refusing the install is the only place that difference is
+# still visible.
+- System.Communication-[3.31,5.0)
+- System.Notification-[2.0,3.0)
+- System.UI-[2.4,3.0)
+
+# One DataFlow with its pipeline — the seed carries the pipeline definition inline.
+# Part of the EnergyCommunity.Billing blueprint — see blueprint.yaml for the full file list.
+entities:
+
+# Source: _calculation/energy-create-billing-documents.yaml
+# The existing-document check ignores canceled documents (state 4) since Billing
+# 2.7.2, like createAllBillingDocumentsForPeriod: before, a canceled document kept
+# its period occupied and the draft could not be created again after a cancellation.
+- rtId: 68332a6f8c1ba1f712e75667
+  rtCreationDateTime: 2025-05-25T14:34:23.5480000Z
+  rtChangedDateTime: 2025-07-15T15:20:57.0170000Z
+  ckTypeId: System.Communication/Pipeline-1
+  associations:
+  - roleId: System/ParentChild-1
+    targetRtId: 68332a6f8c1ba1f712e75666
+    targetCkTypeId: System.Communication/DataFlow-1
+    attributes: []
+  - roleId: System.Communication/Executes-1
+    targetRtId: '670000000000000000000002'
+    targetCkTypeId: System.Communication/Adapter-1
+    attributes: []
+  attributes:
+  # AB#4633: ship DEPLOYED (2) to match createBillingItems (create chain live after install).
+  - id: System.Communication/DeploymentState-1
+    value: 2
+  - id: System/Name-1
+    value: Mesh Pipeline
+  - id: System/Enabled-1
+    value: true
+  - id: System.Communication/PipelineDefinition-1
+    value: >
+      triggers:
+        - type: FromHttpRequest@2
+          path: /createBillingDocuments
+          method: POST
+          # AB#5627 phase A: a valid token of this tenant is required. Phase B adds the
+          # required role once the roles are assigned in every productive tenant.
+          allowAnonymous: false
+          requiredRoles: []
+      transformations:
+        # Billing documents for the customers named in customerRtIds. Same rule as
+        # createAllBillingDocumentsForPeriod, restricted to these customers: a requested customer
+        # that does not take part in the period gets no document, even when it is Active today,
+        # and is listed in `skipped` (reason NOT_PARTICIPATING).
+        # Who gets a billing document for the period [timeRange.from, timeRange.to) (AB#9533,
+        # decisions D1-D3a of Markus Roider 2026-11-30). The rule holds for EVERY billing run -
+        # the current period and a past period that is billed again after a cancellation:
+        # - A metering point takes part when one of its EnergyCommunity/ParticipationPeriod
+        #   overlaps the period: from < period.to AND (to empty OR to >= period.from). `to` is the
+        #   LAST supplied day (00:00 Vienna, inclusive - EDA DateDeactivate, AB#8375), so a member
+        #   whose last day is the first day of the period takes part; one day is enough. The customer's State today does not decide anything any more:
+        #   a member deactivated after the period is billed, a member activated after it is not.
+        # - A customer gets a document when at least one of its taking-part metering points has
+        #   values of its billed register in the period (consumer 1-1:2.9.0 G.03, producer
+        #   1-1:2.9.0 G.01T - the registers the settlement bills). A customer that takes part but
+        #   has no such value gets no draft without positions; it is listed in `skipped`.
+        # - A metering point with values in the period but without an overlapping period is not
+        #   billed (no fallback to State) and is listed in `warnings` with the kWh the settlement
+        #   would have billed - fix its participation periods, not the billing (D2, D3a).
+        # - The settlement bills all values of the period of a billed metering point (no clipping
+        #   to the participation period, D2) and only metering points that take part (D3).
+        # Answer (HTTP 200): { status, message, result.items, skipped: [{customerRtId,
+        # customerNumber, reason}], warnings: [{meteringPointRtId, meteringPointNumber,
+        # customerRtId, kWh}] }. Missing bounds or customerRtIds: status=error, nothing is read or
+        # written (an `In` filter without values is dropped and would select every customer).
+        - type: SetPrimitiveValue@1
+          targetPath: $.status
+          value: error
+          valueType: String
+        - type: SetPrimitiveValue@1
+          targetPath: $.message
+          value: "customerRtIds, timeRange.from and timeRange.to are required; no billing document was created."
+          valueType: String
+        # Without a customer the answer is "required" before the gate reads anything: removing the period skips
+        # the gate and the run below, as the early exit of the gate does.
+        - type: If@1
+          description: "No customer requested: answer required without running the billing gate"
+          path: $.body.customerRtIds[0]
+          operator: Equals
+          value: null
+          valueType: String
+          transformations:
+            - type: Project@1
+              description: "Early exit - without timeRange the gate and the run below read and write nothing"
+              fields:
+                - path: $.body.timeRange
+        - type: If@1
+          description: "Billing gate (AB#10437) only with both bounds: request carries timeRange.from"
+          path: $.body.timeRange.from
+          operator: NotEquals
+          value: null
+          valueType: String
+          transformations:
+          - type: If@1
+            description: "Billing gate (AB#10437) only with both bounds: request carries timeRange.to"
+            path: $.body.timeRange.to
+            operator: NotEquals
+            value: null
+            valueType: String
+            transformations:
+            # from >= to would fail DetectStreamDataGaps@1 (HTTP 500): answer the error, the run below reads nothing.
+            - type: If@1
+              description: "Billing gate (AB#10437): timeRange.from is not before timeRange.to"
+              path: $.body.timeRange.from
+              operator: GreaterEqualsThan
+              valuePath: $.body.timeRange.to
+              valueType: DateTime
+              transformations:
+                - type: SetPrimitiveValue@1
+                  targetPath: $.message
+                  value: "timeRange.from must be before timeRange.to; no billing document was created."
+                  valueType: String
+                - type: Project@1
+                  description: "Early exit - without timeRange the run below reads and writes nothing"
+                  fields:
+                    - path: $.body.timeRange
+            - type: If@1
+              description: "Billing gate (AB#10437) only for a valid period: timeRange.from before timeRange.to"
+              path: $.body.timeRange.from
+              operator: LessThan
+              valuePath: $.body.timeRange.to
+              valueType: DateTime
+              transformations:
+              # ─── Billing gate (AB#10437, decision A of Markus Roider 2026-12-03) ───
+              # A period gets billing documents only when EVERY metering point that takes part in it (D1) has
+              # complete data without L3 in the period - checked for the whole community, also when
+              # createBillingDocuments names single customers. Otherwise the run writes nothing and answers
+              # status=error with incompleteMeteringPoints: [{ meteringPointRtId, meteringPointNumber,
+              # customerRtId, customerNumber, gaps: [{ from, to, missingValues }], l3: [{ from, to, intervals }] }],
+              # sorted by metering point number. Early exit: an incomplete period removes $.body.timeRange, so
+              # the guard "request carries timeRange.from" below skips every read and write of the run (a
+              # pipeline cannot end early). The settlement has no gate: without documents there is nothing to
+              # settle. The Group@1 is identical in both document pipelines (tests/test_billing_gate.py); its
+              # gap detection is a copy of detect-gaps (same test). Rule: src/blueprints/CLAUDE.md "Billing gate".
+              - type: Group@1
+                name: "Billing gate (AB#10437)"
+                description: "Billing gate (AB#10437): every participating metering point has complete data without L3 in the period"
+                transformations:
+                  # Metering points that take part in the period (D1, as in the billing reads below).
+                  - type: GetQueryById@1
+                    identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                    description: "Gate: participation periods ending inside or after the period"
+                    queryRtId: "ec000000000000000000e002"
+                    targetPath: $.gate.participation.closed
+                    fieldFilters:
+                      - attributePath: timeRange.from
+                        operator: LessThan
+                        comparisonValuePath: $.body.timeRange.to
+                      - attributePath: timeRange.to
+                        operator: GreaterEqualThan
+                        comparisonValuePath: $.body.timeRange.from
+                  - type: GetQueryById@1
+                    identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                    description: "Gate: open participation periods starting before the end of the period"
+                    queryRtId: "ec000000000000000000e002"
+                    targetPath: $.gate.participation.open
+                    fieldFilters:
+                      - attributePath: timeRange.from
+                        operator: LessThan
+                        comparisonValuePath: $.body.timeRange.to
+                      - attributePath: timeRange.to
+                        operator: IsNull
+                  - type: Flatten@1
+                    path: $.gate.participation.closed.Rows[*].Values[0]
+                    targetPath: $.gate.participating
+                  - type: Flatten@1
+                    path: $.gate.participation.open.Rows[*].Values[0]
+                    targetPath: $.gate.participating
+                    targetValueWriteMode: Append
+                  - type: Distinct@1
+                    description: "Gate: taking-part metering points once, without null (a period of a deleted metering point must not hide the others)"
+                    path: $.gate.participating
+                    targetPath: $.gate.participating
+
+                  # ─── Gaps: the detection of detect-gaps, copied (EdaIntegration may be missing; ToPipelineDataEvent@1
+                  # awaitResult works only inside one DataFlow). Everything from here to the gap list is compared with
+                  # detect-gaps node by node; only fromPath/toPath differ ($.body.timeRange instead of $.body). ───
+                  - type: GetQueryById@1
+                    identity: ServiceAccount  # run as the pipeline service account, not as the route caller
+                    description: "Billing anchors (G.03, G.01T) with the number of their metering point"
+                    queryRtId: ec0000000000000000000a69
+                    targetPath: $.anchors
+                    fieldFilters:
+                      - attributePath: obisCode
+                        operator: In
+                        comparisonValue: ["1-1:2.9.0 G.03", "1-1:2.9.0 G.01T"]
+                  - type: GetQueryById@1
+                    identity: ServiceAccount  # run as the pipeline service account, not as the route caller
+                    description: "Participation periods (number, from, to, rtId of the metering point)"
+                    queryRtId: ec0000000000000000000a6a
+                    targetPath: $.periods
+
+                  - type: If@1
+                    description: "At least one participation period"
+                    path: $.periods.Rows[0].RtId
+                    operator: NotEquals
+                    value: null
+                    valueType: String
+                    transformations:
+                      # ─── Participation -> validity periods, one series per metering point ───
+                      - type: Join@1
+                        description: "Each period gets the billing anchors of its metering point"
+                        path: $.periods.Rows[*]
+                        keyPath: $.Values[0]
+                        joinPath: $.anchors.Rows[*]
+                        joinKeyPath: $.Values[0]
+                        itemPath: $.anchors
+                        allowMissingKey: true
+                      - type: ForEach@1
+                        description: "Validity period { rtId, from, to } of each participation period, a fresh entry per period (the node reads exactly rtId, from, to)"
+                        iterationPath: $.periods.Rows
+                        mergePath: $.entry
+                        targetPath: $.validity
+                        transformations:
+                          - type: SetPrimitiveValue@1
+                            targetPath: $.entry.meteringPointNumber
+                            valuePath: $.key.Values[0]
+                            valueType: String
+                          - type: SetPrimitiveValue@1
+                            targetPath: $.entry.meteringPointRtId
+                            valuePath: $.key.Values[3]
+                            valueType: String
+                          - type: SetPrimitiveValue@1
+                            description: "Series (rtId of the entry): the metering point itself; no anchor = no rows = one range over the participation"
+                            targetPath: $.entry.rtId
+                            valuePath: $.key.Values[3]
+                            valueType: String
+                          - type: If@1
+                            description: "Series: the first billing anchor of the metering point"
+                            path: $.key.anchors[0].RtId
+                            operator: NotEquals
+                            value: null
+                            valueType: String
+                            transformations:
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.entry.rtId
+                                valuePath: $.key.anchors[0].RtId
+                                valueType: String
+                          - type: SetPrimitiveValue@1
+                            description: "from = From as stored"
+                            targetPath: $.entry.from
+                            valuePath: $.key.Values[1]
+                            valueType: DateTime
+                          - type: If@1
+                            description: "to = To + 1 Vienna calendar day (To is the last day included; 23 or 25 hours on a clock-change day)"
+                            path: $.key.Values[2]
+                            operator: LessThan
+                            value: "9000-01-01T00:00:00Z"
+                            valueType: DateTime
+                            transformations:
+                              - type: DateTime@1
+                                description: "To as Vienna wall clock"
+                                operation: ConvertToTimeZone
+                                path: $.key.Values[2]
+                                value: Europe/Vienna
+                                targetPath: $.key.toLocal
+                              - type: DateTime@1
+                                description: "The next Vienna day"
+                                operation: AddDays
+                                path: $.key.toLocal
+                                value: 1
+                                targetPath: $.key.toLocal
+                              - type: DateTime@1
+                                description: "Back to the UTC instant"
+                                operation: ConvertFromTimeZone
+                                path: $.key.toLocal
+                                value: Europe/Vienna
+                                targetPath: $.entry.to
+                          - type: If@1
+                            description: "An open end (year 9000 or later) stays as stored"
+                            path: $.key.Values[2]
+                            operator: GreaterEqualsThan
+                            value: "9000-01-01T00:00:00Z"
+                            valueType: DateTime
+                            transformations:
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.entry.to
+                                valuePath: $.key.Values[2]
+                                valueType: DateTime
+
+                      # ─── Missing ranges: one DetectStreamDataGaps@1 call (AB#9687 takes the same configuration) ───
+                      # Only kWh rows count (Amount.Unit = 1, CLAUDE.md "Only kWh counts"). A series without any row in
+                      # a validity period is one missing range over it.
+                      - type: DetectStreamDataGaps@1
+                        description: "Missing ranges of each metering point inside its participation periods"
+                        archiveRtId: ec0000000000000000000a01
+                        rtIdsPath: $.validity[*].rtId
+                        validityPeriodsPath: $.validity
+                        fromPath: $.body.timeRange.from
+                        toPath: $.body.timeRange.to
+                        expectedInterval: "00:15:00"
+                        fieldFilters:
+                          - attributePath: Amount.Unit
+                            operator: Equals
+                            comparisonValue: 1
+                        targetPath: $.detection
+
+                      - type: If@1
+                        description: "At least one metering point with a gap"
+                        path: $.detection.Series[0].RtId
+                        operator: NotEquals
+                        value: null
+                        valueType: String
+                        transformations:
+                          # ─── Gap ranges with their metering point ───
+                          - type: Join@1
+                            description: "Each series gets its metering point (from its validity periods)"
+                            path: $.detection.Series[*]
+                            keyPath: $.RtId
+                            joinPath: $.validity[*]
+                            joinKeyPath: $.rtId
+                            itemPath: $.points
+                          - type: ForEach@1
+                            description: "Per series: its ranges as gap entries"
+                            iterationPath: $.detection.Series
+                            targetPath: $.detection.Series
+                            transformations:
+                              - type: ForEach@1
+                                iterationPath: $.key.Ranges
+                                keyPath: $.range
+                                mergePath: $.gap
+                                targetPath: $.key.gaps
+                                transformations:
+                                  - type: SetPrimitiveValue@1
+                                    targetPath: $.gap.meteringPointNumber
+                                    valuePath: $.key.points[0].meteringPointNumber
+                                    valueType: String
+                                  - type: SetPrimitiveValue@1
+                                    targetPath: $.gap.meteringPointRtId
+                                    valuePath: $.key.points[0].meteringPointRtId
+                                    valueType: String
+                                  - type: SetPrimitiveValue@1
+                                    targetPath: $.gap.from
+                                    valuePath: $.range.Start
+                                    valueType: DateTime
+                                  - type: SetPrimitiveValue@1
+                                    targetPath: $.gap.to
+                                    valuePath: $.range.End
+                                    valueType: DateTime
+                                  - type: SetPrimitiveValue@1
+                                    targetPath: $.gap.missingValues
+                                    valuePath: $.range.MissingCount
+                                    valueType: Int
+                          - type: Flatten@1
+                            description: "One list of gap ranges"
+                            path: $.detection.Series[*].gaps[*]
+                            targetPath: $.gaps
+
+                  # ─── L3: quarter-hours of a billed register (G.03, G.01T, P.01T) with DataQuality L3 (3) in the period.
+                  # Every L3 value counts, also a manually entered one (Markus Roider 2026-12-03; unlike the
+                  # aggregatedEnergyReport gate, AB#7614): the settlement bills only L1 + L2. One aggregation over the raw
+                  # archive, one row per anchor: first L3 quarter-hour, end of the last, number of L3 quarter-hours. ───
+                  - type: AggregateStreamData@1
+                    description: "Gate: L3 quarter-hours of the billed registers per anchor"
+                    archiveRtId: ec0000000000000000000a01
+                    groupBy:
+                      - rtId
+                    aggregations:
+                      - attributePath: WindowStart
+                        function: Minimum
+                      - attributePath: WindowEnd
+                        function: Maximum
+                      - attributePath: DataQuality
+                        function: Count
+                    fieldFilters:
+                      - attributePath: DataQuality
+                        operator: Equals
+                        comparisonValue: 3
+                      - attributePath: Amount.Unit
+                        operator: Equals
+                        comparisonValue: 1
+                      - attributePath: ObisCode
+                        operator: In
+                        comparisonValue: ["1-1:2.9.0 G.03", "1-1:2.9.0 G.01T", "1-1:2.9.0 P.01T"]
+                      - attributePath: WindowStart
+                        operator: GreaterEqualThan
+                        comparisonValuePath: $.body.timeRange.from
+                      - attributePath: WindowEnd
+                        operator: LessEqualThan
+                        comparisonValuePath: $.body.timeRange.to
+                    targetPath: $.gate.l3
+                  # An `rtId In` read without values selects everything (AB#4665): only with an L3 anchor.
+                  - type: If@1
+                    description: "Gate: at least one anchor with L3 values"
+                    path: $.gate.l3.Rows[0].RtId
+                    operator: NotEquals
+                    value: null
+                    valueType: String
+                    transformations:
+                      - type: GetQueryById@1
+                        identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                        description: "Gate: metering point of each anchor with L3 values"
+                        queryRtId: "ec000000000000000000e004"
+                        targetPath: $.gate.l3Anchors
+                        fieldFilters:
+                          - attributePath: rtId
+                            operator: In
+                            comparisonValuePath: $.gate.l3.Rows[*].RtId
+                      - type: Join@1
+                        description: "Gate: each L3 row gets its anchor (metering point rtId)"
+                        path: $.gate.l3.Rows[*]
+                        keyPath: $.RtId
+                        joinPath: $.gate.l3Anchors.Rows[*]
+                        joinKeyPath: $.RtId
+                        itemPath: $.anchor
+                      - type: ForEach@1
+                        description: "Gate: one L3 range per anchor"
+                        iterationPath: $.gate.l3.Rows
+                        mergePath: $.range
+                        targetPath: $.gate.l3Ranges
+                        transformations:
+                          - type: If@1
+                            description: "Anchor of a metering point"
+                            path: $.key.anchor[0].Values[0]
+                            operator: NotEquals
+                            value: null
+                            valueType: String
+                            transformations:
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.range.meteringPointRtId
+                                valuePath: $.key.anchor[0].Values[0]
+                                valueType: String
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.range.from
+                                valuePath: $.key.Values[1]
+                                valueType: DateTime
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.range.to
+                                valuePath: $.key.Values[2]
+                                valueType: DateTime
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.range.intervals
+                                valuePath: $.key.Values[3]
+                                valueType: Int
+
+                  # ─── The list: every taking-part metering point with a gap or an L3 range, sorted by number ───
+                  - type: Flatten@1
+                    path: $.gaps[*].meteringPointRtId
+                    targetPath: $.gate.affected
+                  - type: Flatten@1
+                    path: $.gate.l3Ranges[*].meteringPointRtId
+                    targetPath: $.gate.affected
+                    targetValueWriteMode: Append
+                  - type: Distinct@1
+                    description: "Gate: affected metering points once, without null"
+                    path: $.gate.affected
+                    targetPath: $.gate.affected
+                  - type: If@1
+                    description: "Gate: a metering point with a gap or L3 values"
+                    path: $.gate.affected[0]
+                    operator: NotEquals
+                    value: null
+                    valueType: String
+                    transformations:
+                      # A metering point with L3 values that does not take part (warning list, D3a) never blocks.
+                      # The list reads the metering points without any navigation column: GetQueryById@1 drops a row
+                      # whose navigation finds nothing (whatever NavigationFilterMode the query names), so a taking-part
+                      # metering point without a customer would drop out of a customer query and could not block.
+                      - type: If@1
+                        description: "Gate: at least one metering point takes part"
+                        path: $.gate.participating[0]
+                        operator: NotEquals
+                        value: null
+                        valueType: String
+                        transformations:
+                          - type: GetQueryById@1
+                            identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                            description: "Gate: affected metering points that take part, with or without a customer (number; sorted by number)"
+                            queryRtId: "ec000000000000000000e005"
+                            targetPath: $.gate.points
+                            fieldFilters:
+                              - attributePath: rtId
+                                operator: In
+                                comparisonValuePath: $.gate.affected
+                              - attributePath: rtId
+                                operator: In
+                                comparisonValuePath: $.gate.participating
+                      - type: If@1
+                        description: "Gate: at least one affected metering point takes part"
+                        path: $.gate.points.Rows[0].RtId
+                        operator: NotEquals
+                        value: null
+                        valueType: String
+                        transformations:
+                          - type: If@1
+                            description: "Gate: customer links only for taking-part metering points"
+                            path: $.gate.participating[0]
+                            operator: NotEquals
+                            value: null
+                            valueType: String
+                            transformations:
+                              - type: GetQueryById@1
+                                identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                                description: "Gate: customer of each listed metering point (a metering point without a customer has no row)"
+                                queryRtId: "693996d37a64d9a8f73b3832"
+                                targetPath: $.gate.links
+                                fieldFilters:
+                                  - attributePath: rtId
+                                    operator: In
+                                    comparisonValuePath: $.gate.affected
+                                  - attributePath: rtId
+                                    operator: In
+                                    comparisonValuePath: $.gate.participating
+                          - type: Flatten@1
+                            path: $.gate.links.Rows[*].Values[1]
+                            targetPath: $.gate.customerRtIdsAll
+                          - type: Distinct@1
+                            path: $.gate.customerRtIdsAll
+                            targetPath: $.gate.customerRtIds
+                          - type: If@1
+                            description: "Gate: affected metering points of a customer"
+                            path: $.gate.customerRtIds[0]
+                            operator: NotEquals
+                            value: null
+                            valueType: String
+                            transformations:
+                              - type: GetRtEntitiesById@1
+                                identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                                description: "Gate: customers of the affected metering points"
+                                ckTypeId: EnergyCommunity/Customer
+                                rtIdsPath: $.gate.customerRtIds
+                                targetPath: $.gate.customers
+                              # Join@1 fails when its path selects nothing: only here are there link rows.
+                              - type: Join@1
+                                description: "Gate: each customer link gets its customer"
+                                path: $.gate.links.Rows[*]
+                                keyPath: $.Values[1]
+                                joinPath: $.gate.customers.Items[*]
+                                joinKeyPath: $.RtId
+                                itemPath: $.customer
+                                allowMissingKey: true  # a link row without a customer rtId gets no customer
+                          - type: Join@1
+                            description: "Gate: each listed metering point gets its customer link (none without a customer)"
+                            path: $.gate.points.Rows[*]
+                            keyPath: $.RtId
+                            joinPath: $.gate.links.Rows[*]
+                            joinKeyPath: $.RtId
+                            itemPath: $.link
+                          - type: ForEach@1
+                            description: "Gate: one entry per affected metering point, in the order of the query (number)"
+                            iterationPath: $.gate.points.Rows
+                            mergePath: $.entry
+                            targetPath: $.incompleteMeteringPoints
+                            transformations:
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.entry.meteringPointRtId
+                                valuePath: $.key.RtId
+                                valueType: String
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.entry.meteringPointNumber
+                                valuePath: $.key.Values[0]
+                                valueType: String
+                              # SetPrimitiveValue@1 fails on an absent source (HTTP 500): a metering point without a
+                              # customer, or a customer without a number, stays in the list without these fields.
+                              - type: If@1
+                                description: "Gate: the metering point has a customer"
+                                path: $.key.link[0].Values[1]
+                                operator: NotEquals
+                                value: null
+                                valueType: String
+                                transformations:
+                                  - type: SetPrimitiveValue@1
+                                    targetPath: $.entry.customerRtId
+                                    valuePath: $.key.link[0].Values[1]
+                                    valueType: String
+                              - type: If@1
+                                description: "Gate: the customer has a customer number"
+                                path: $.key.link[0].customer[0].Attributes.CustomerNumber
+                                operator: NotEquals
+                                value: null
+                                valueType: String
+                                transformations:
+                                  - type: SetPrimitiveValue@1
+                                    targetPath: $.entry.customerNumber
+                                    valuePath: $.key.link[0].customer[0].Attributes.CustomerNumber
+                                    valueType: String
+                          - type: Join@1
+                            description: "Gate: the gap ranges of each entry"
+                            path: $.incompleteMeteringPoints[*]
+                            keyPath: $.meteringPointRtId
+                            joinPath: $.gaps[*]
+                            joinKeyPath: $.meteringPointRtId
+                            itemPath: $.gaps
+                          - type: Join@1
+                            description: "Gate: the L3 ranges of each entry"
+                            path: $.incompleteMeteringPoints[*]
+                            keyPath: $.meteringPointRtId
+                            joinPath: $.gate.l3Ranges[*]
+                            joinKeyPath: $.meteringPointRtId
+                            itemPath: $.l3
+                          - type: Project@1
+                            path: $.incompleteMeteringPoints[*].gaps[*]
+                            clear: true
+                            fields:
+                              - path: $.from
+                                inclusion: true
+                              - path: $.to
+                                inclusion: true
+                              - path: $.missingValues
+                                inclusion: true
+                          - type: Project@1
+                            path: $.incompleteMeteringPoints[*].l3[*]
+                            clear: true
+                            fields:
+                              - path: $.from
+                                inclusion: true
+                              - path: $.to
+                                inclusion: true
+                              - path: $.intervals
+                                inclusion: true
+                          - type: SetPrimitiveValue@1
+                            targetPath: $.status
+                            value: error
+                            valueType: String
+                          - type: SetPrimitiveValue@1
+                            targetPath: $.message
+                            value: "The metering data of the period is incomplete: a participating metering point has a gap or L3 values (incompleteMeteringPoints). No billing document was created. Re-request the listed ranges from the grid operator and bill the period again; a manually entered L3 value is never replaced by delivered data - correct it with a manual L1 or L2 entry."
+                            valueType: String
+                          - type: Project@1
+                            description: "Gate: early exit - without timeRange the run below reads and writes nothing"
+                            fields:
+                              - path: $.body.timeRange
+                  # The gate's reads are dead weight for the run below (CLAUDE.md "Pipeline memory").
+                  - type: Project@1
+                    fields:
+                      - path: $.gate
+                      - path: $.anchors
+                      - path: $.periods
+                      - path: $.validity
+                      - path: $.detection
+                      - path: $.gaps
+
+        - type: If@1
+          description: request carries timeRange.from
+          path: $.body.timeRange.from
+          operator: NotEquals
+          value: null
+          valueType: String
+          transformations:
+          - type: If@1
+            description: request carries timeRange.to
+            path: $.body.timeRange.to
+            operator: NotEquals
+            value: null
+            valueType: String
+            transformations:
+            - type: If@1
+              description: request names at least one customer
+              path: $.body.customerRtIds[0]
+              operator: NotEquals
+              value: null
+              valueType: String
+              transformations:
+              # Billed registers; the energy read below only looks at these.
+              - type: SetArrayOfPrimitiveValues@1
+                targetPath: $.billedRegisters
+                values:
+                  - "1-1:2.9.0 G.03"
+                  - "1-1:2.9.0 G.01T"
+
+              # Participation periods overlapping the period. A query has no OR, so the closed
+              # periods and the open ones (no end = still taking part) are read separately.
+              # Values: [0]=metering point rtId, [1]=from, [2]=to
+              - type: GetQueryById@1
+                identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                description: participation periods ending inside or after the period
+                queryRtId: "ec000000000000000000e002"
+                targetPath: $.participation.closed
+                fieldFilters:
+                  - attributePath: timeRange.from
+                    operator: LessThan
+                    comparisonValuePath: $.body.timeRange.to
+                  - attributePath: timeRange.to
+                    operator: GreaterEqualThan
+                    comparisonValuePath: $.body.timeRange.from
+              - type: GetQueryById@1
+                identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                description: open participation periods starting before the end of the period
+                queryRtId: "ec000000000000000000e002"
+                targetPath: $.participation.open
+                fieldFilters:
+                  - attributePath: timeRange.from
+                    operator: LessThan
+                    comparisonValuePath: $.body.timeRange.to
+                  - attributePath: timeRange.to
+                    operator: IsNull
+              # The adapter's JSONPath has no member wildcard ($.participation.*), so each read is
+              # flattened on its own: the closed periods first, the open ones appended.
+              - type: Flatten@1
+                description: metering points that take part in the period (closed periods)
+                path: $.participation.closed.Rows[*].Values[0]
+                targetPath: $.participatingMeteringPointRtIds
+              - type: Flatten@1
+                description: metering points that take part in the period (open periods)
+                path: $.participation.open.Rows[*].Values[0]
+                targetPath: $.participatingMeteringPointRtIds
+                targetValueWriteMode: Append
+
+              # Metering points with values of a billed register in the period: the anchors with
+              # values (one aggregation over the archive), then their metering points.
+              - type: GetQueryById@1
+                identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                description: measurement anchors with billed values in the period
+                queryRtId: "ec000000000000000000e003"
+                targetPath: $.energy
+                fieldFilters:
+                  - attributePath: obisCode
+                    operator: In
+                    comparisonValuePath: $.billedRegisters
+                  - attributePath: window_start
+                    operator: GreaterEqualThan
+                    comparisonValuePath: $.body.timeRange.from
+                  - attributePath: window_end
+                    operator: LessEqualThan
+                    comparisonValuePath: $.body.timeRange.to
+              # An `rtId In` filter without values is dropped and would select every anchor.
+              - type: If@1
+                description: at least one anchor has values in the period
+                path: $.energy.Rows[0].Values[0]
+                operator: NotEquals
+                value: null
+                valueType: String
+                transformations:
+                  - type: GetQueryById@1
+                    identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                    description: metering points of the anchors with values
+                    queryRtId: "ec000000000000000000e004"
+                    targetPath: $.anchorsWithEnergy
+                    fieldFilters:
+                      - attributePath: rtId
+                        operator: In
+                        comparisonValuePath: $.energy.Rows[*].Values[0]
+                  - type: Flatten@1
+                    path: $.anchorsWithEnergy.Rows[*].Values[0]
+                    targetPath: $.meteringPointRtIdsWithEnergy
+              - type: Project@1
+                fields:
+                  - path: $.participation
+                  - path: $.energy
+                  - path: $.anchorsWithEnergy
+
+              # Metering points that take part (with their customer), and of those the ones with
+              # values: the billable ones. Values: [0]=meteringPointNumber, [1]=customer rtId
+              - type: If@1
+                description: at least one metering point takes part in the period
+                path: $.participatingMeteringPointRtIds[0]
+                operator: NotEquals
+                value: null
+                valueType: String
+                transformations:
+                  - type: GetQueryById@1
+                    identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                    description: metering points that take part
+                    queryRtId: "693996d37a64d9a8f73b3832"
+                    targetPath: $.participatingMeteringPoints
+                    fieldFilters:
+                      - attributePath: parent.basicEnergyOperatingFacility->customer.energyCommunityCustomer->rtId
+                        operator: In
+                        comparisonValuePath: $.body.customerRtIds
+                      - attributePath: rtId
+                        operator: In
+                        comparisonValuePath: $.participatingMeteringPointRtIds
+                  - type: If@1
+                    description: at least one metering point has values in the period
+                    path: $.meteringPointRtIdsWithEnergy[0]
+                    operator: NotEquals
+                    value: null
+                    valueType: String
+                    transformations:
+                      - type: GetQueryById@1
+                        identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                        description: metering points that take part and have values (billable)
+                        queryRtId: "693996d37a64d9a8f73b3832"
+                        targetPath: $.billableMeteringPoints
+                        fieldFilters:
+                          - attributePath: parent.basicEnergyOperatingFacility->customer.energyCommunityCustomer->rtId
+                            operator: In
+                            comparisonValuePath: $.body.customerRtIds
+                          - attributePath: rtId
+                            operator: In
+                            comparisonValuePath: $.participatingMeteringPointRtIds
+                          - attributePath: rtId
+                            operator: In
+                            comparisonValuePath: $.meteringPointRtIdsWithEnergy
+
+              # Warning list (D3a): metering points with values but without an overlapping period.
+              # Without any taking-part metering point the NotIn filter is dropped, which is right:
+              # then every metering point with values is one of them.
+              - type: If@1
+                description: at least one metering point has values in the period
+                path: $.meteringPointRtIdsWithEnergy[0]
+                operator: NotEquals
+                value: null
+                valueType: String
+                transformations:
+                  - type: GetQueryById@1
+                    identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                    description: metering points with values that do not take part
+                    queryRtId: "693996d37a64d9a8f73b3832"
+                    targetPath: $.notParticipatingMeteringPoints
+                    fieldFilters:
+                      - attributePath: parent.basicEnergyOperatingFacility->customer.energyCommunityCustomer->rtId
+                        operator: In
+                        comparisonValuePath: $.body.customerRtIds
+                      - attributePath: rtId
+                        operator: In
+                        comparisonValuePath: $.meteringPointRtIdsWithEnergy
+                      - attributePath: rtId
+                        operator: NotIn
+                        comparisonValuePath: $.participatingMeteringPointRtIds
+                  - type: If@1
+                    description: at least one metering point with values does not take part
+                    path: $.notParticipatingMeteringPoints.Rows[0].RtId
+                    operator: NotEquals
+                    value: null
+                    valueType: String
+                    transformations:
+                      - type: GetAssociationTargets@1
+                        identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                        description: measurement anchors of the warned metering points
+                        associationRoleId: System/ParentChild
+                        graphDirection: Inbound
+                        originCkTypeId: Basic.Energy/MeteringPoint
+                        targetCkTypeId: Basic.Energy/EnergyMeasurement
+                        originRtIdPath: $.notParticipatingMeteringPoints.Rows[*].RtId
+                        targetPath: $.warningAnchors
+                      - type: Join@1
+                        description: attach the anchor group to each warned metering point
+                        path: $.notParticipatingMeteringPoints.Rows[*]
+                        keyPath: $.RtId
+                        joinPath: $.warningAnchors[*]
+                        joinKeyPath: $.OriginRtId
+                        itemPath: $.anchorGroup
+                      - type: Project@1
+                        fields:
+                          - path: $.warningAnchors
+                      - type: ForEach@1
+                        description: kWh of each warned metering point, computed as the settlement would bill it
+                        maxDegreeOfParallelism: 1
+                        iterationPath: $.notParticipatingMeteringPoints.Rows
+                        mergePath: $.warning
+                        targetPath: $.warningResults
+                        transformations:
+                          # A metering point without customer is never billed; it is no warning.
+                          - type: If@1
+                            description: metering point belongs to a customer
+                            path: $.key.Values[1]
+                            operator: NotEquals
+                            value: null
+                            valueType: String
+                            transformations:
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.key.data.obisBilled
+                                value: ""
+                                valueType: String
+                              - type: Switch@1
+                                description: billed register of the role (as in the settlement)
+                                path: $.key.CkTypeId
+                                valueType: String
+                                cases:
+                                  - value: "EnergyCommunity/Consumer"
+                                    transformations:
+                                      - type: SetPrimitiveValue@1
+                                        targetPath: $.key.data.obisBilled
+                                        value: "1-1:2.9.0 G.03"
+                                        valueType: String
+                                  - value: "EnergyCommunity/Producer"
+                                    transformations:
+                                      - type: SetPrimitiveValue@1
+                                        targetPath: $.key.data.obisBilled
+                                        value: "1-1:2.9.0 G.01T"
+                                        valueType: String
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.key.data.sum
+                                value: 0
+                                valueType: Double
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.key.data.deducted
+                                value: 0
+                                valueType: Double
+                              # No read without anchors (CLAUDE.md, AB#4665): an empty rtId list would drop the
+                              # In filter and sum the whole archive; without anchors the warning reports 0 kWh.
+                              - type: If@1
+                                description: warned metering point has measurement anchors
+                                path: $.key.anchorGroup[0].Items[0].RtId
+                                operator: NotEquals
+                                value: null
+                                valueType: String
+                                transformations:
+                                  - type: GetQueryById@1
+                                    identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                                    description: billed register of the warned metering point (sum per quality)
+                                    queryRtId: "ec000000000000000000e001"
+                                    targetPath: $.key.sd
+                                    fieldFilters:
+                                      - attributePath: rtId
+                                        operator: In
+                                        comparisonValuePath: $.key.anchorGroup[0].Items[*].RtId
+                                      - attributePath: obisCode
+                                        operator: Equals
+                                        comparisonValuePath: $.key.data.obisBilled
+                                      - attributePath: window_start
+                                        operator: GreaterEqualThan
+                                        comparisonValuePath: $.full.body.timeRange.from
+                                      - attributePath: window_end
+                                        operator: LessEqualThan
+                                        comparisonValuePath: $.full.body.timeRange.to
+                                  - type: SumAggregation@1
+                                    description: sum L1/L2 quantity
+                                    targetPath: $.key.data.sum
+                                    aggregations:
+                                      - path: $.key.sd.Rows[*]
+                                        filterPath: $.Values[0]
+                                        comparisonValue: 1
+                                        aggregationPath: $.Values[2]
+                                        value: 1
+                                      - path: $.key.sd.Rows[*]
+                                        filterPath: $.Values[0]
+                                        comparisonValue: 2
+                                        aggregationPath: $.Values[2]
+                                        value: 1
+                                  - type: If@1
+                                    description: producers are billed G.01T minus P.01T
+                                    path: $.key.CkTypeId
+                                    operator: Equals
+                                    value: EnergyCommunity/Producer
+                                    valueType: String
+                                    transformations:
+                                      - type: GetQueryById@1
+                                        identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                                        description: excess register deducted from the producer quantity
+                                        queryRtId: "ec000000000000000000e001"
+                                        targetPath: $.key.sdDeducted
+                                        fieldFilters:
+                                          - attributePath: rtId
+                                            operator: In
+                                            comparisonValuePath: $.key.anchorGroup[0].Items[*].RtId
+                                          - attributePath: obisCode
+                                            operator: Equals
+                                            comparisonValue: "1-1:2.9.0 P.01T"
+                                          - attributePath: window_start
+                                            operator: GreaterEqualThan
+                                            comparisonValuePath: $.full.body.timeRange.from
+                                          - attributePath: window_end
+                                            operator: LessEqualThan
+                                            comparisonValuePath: $.full.body.timeRange.to
+                                      - type: SumAggregation@1
+                                        description: sum L1/L2 of the deducted register
+                                        targetPath: $.key.data.deducted
+                                        aggregations:
+                                          - path: $.key.sdDeducted.Rows[*]
+                                            filterPath: $.Values[0]
+                                            comparisonValue: 1
+                                            aggregationPath: $.Values[2]
+                                            value: 1
+                                          - path: $.key.sdDeducted.Rows[*]
+                                            filterPath: $.Values[0]
+                                            comparisonValue: 2
+                                            aggregationPath: $.Values[2]
+                                            value: 1
+                              - type: Math@1
+                                description: kWh = billed register - deducted register
+                                path: $.key.data
+                                itemPath: $.sum
+                                operation: Subtract
+                                valuePath: $.key.data.deducted
+                                itemTargetPath: $.kWh
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.warning.entry.meteringPointRtId
+                                valuePath: $.key.RtId
+                                valueType: String
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.warning.entry.meteringPointNumber
+                                valuePath: $.key.Values[0]
+                                valueType: String
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.warning.entry.customerRtId
+                                valuePath: $.key.Values[1]
+                                valueType: String
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.warning.entry.kWh
+                                valuePath: $.key.data.kWh
+                                valueType: Double
+                      - type: Flatten@1
+                        description: warnings of metering points that belong to a customer
+                        path: $.warningResults[*].entry
+                        targetPath: $.warnings
+              - type: Project@1
+                fields:
+                  - path: $.notParticipatingMeteringPoints
+                  - path: $.warningResults
+                  - path: $.meteringPointRtIdsWithEnergy
+                  - path: $.participatingMeteringPointRtIds
+
+              # The requested customers (not the ones Active today, D1); the ones that do not take
+              # part are skipped below.
+              - type: Flatten@1
+                path: $.participatingMeteringPoints.Rows[*].Values[1]
+                targetPath: $.participatingCustomerRtIdsAll
+              - type: Distinct@1
+                path: $.participatingCustomerRtIdsAll
+                targetPath: $.participatingCustomerRtIds
+              # Nothing to bill: the answer stays status=error with this message, nothing is
+              # written (AB#4665); the EC app recognises the message of the all-customers run.
+              - type: SetPrimitiveValue@1
+                targetPath: $.message
+                value: "No customer of customerRtIds exists; no billing document was created."
+                valueType: String
+              - type: If@1
+                description: request names at least one customer
+                path: $.body.customerRtIds[0]
+                operator: NotEquals
+                value: null
+                valueType: String
+                transformations:
+                  - type: GetRtEntitiesById@1
+                    identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                    description: requested customers
+                    ckTypeId: EnergyCommunity/Customer
+                    rtIdsPath: $.body.customerRtIds
+                    targetPath: $.customers
+                  # AB#4665: GetAssociationTargets@1 fails the run with HTTP 500 on an empty origin
+                  # list (unknown or deleted customers), so it runs only when a customer was read.
+                  - type: If@1
+                    description: at least one customer was read
+                    path: $.customers.Items[0].RtId
+                    operator: NotEquals
+                    value: null
+                    valueType: String
+                    transformations:
+                      - type: GetAssociationTargets@1
+                        identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                        description: get existing documents
+                        associationRoleId: EnergyCommunity/AssignedBilling
+                        graphDirection: Inbound
+                        originCkTypeId: EnergyCommunity/Customer
+                        targetCkTypeId: EnergyCommunity/BillingDocument
+                        originRtIdPath: $.customers.Items[*].RtId
+                        targetPath: $.billingDocuments
+                        fieldFilters:
+                          - attributePath: timeRange.from
+                            operator: Equals
+                            comparisonValuePath: $.body.timeRange.from
+                          - attributePath: timeRange.to
+                            operator: Equals
+                            comparisonValuePath: $.body.timeRange.to
+                          - attributePath: billingDocumentState
+                            operator: NotEquals
+                            comparisonValue: 4
+                      - type: Join@1
+                        description: Join customers and billings
+                        path: $.customers.Items[*]
+                        keyPath: $.RtId
+                        joinPath: $.billingDocuments[*]
+                        joinKeyPath: $.OriginRtId
+                        itemPath: $.billingDocument
+                      - type: Join@1
+                        description: attach the billable metering points to their customer
+                        path: $.customers.Items[*]
+                        keyPath: $.RtId
+                        joinPath: $.billableMeteringPoints.Rows[*]
+                        joinKeyPath: $.Values[1]
+                        itemPath: $.billableMeteringPoints
+                      - type: Join@1
+                        description: attach the taking-part metering points to their customer
+                        path: $.customers.Items[*]
+                        keyPath: $.RtId
+                        joinPath: $.participatingMeteringPoints.Rows[*]
+                        joinKeyPath: $.Values[1]
+                        itemPath: $.participatingMeteringPoints
+                      - type: Project@1
+                        fields:
+                          - path: "$.billingDocuments"
+                          - path: "$.billableMeteringPoints"
+                          - path: "$.participatingMeteringPoints"
+                          - path: "$.participatingCustomerRtIdsAll"
+                      - type: ForEach@1
+                        description: iterate customers
+                        iterationPath: $.customers.Items
+                        mergePath: $.updates
+                        targetPath: $.updates
+                        #targetValueWriteMode: Merge
+                        transformations:
+                          # No taking-part metering point with values in the period: no draft without
+                          # positions (AC5), the customer is listed instead - NO_BILLABLE_POSITIONS when it
+                          # takes part, NOT_PARTICIPATING when none of its metering points does (only a
+                          # customer named in createBillingDocuments can get there).
+                          - type: If@1
+                            description: no billable metering point
+                            path: $.key.billableMeteringPoints[0].RtId
+                            operator: Equals
+                            value: null
+                            valueType: String
+                            transformations:
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.updates.skipped.customerRtId
+                                valuePath: $.key.RtId
+                                valueType: String
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.updates.skipped.customerNumber
+                                valuePath: $.key.Attributes.CustomerNumber
+                                valueType: String
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.updates.skipped.reason
+                                value: NO_BILLABLE_POSITIONS
+                                valueType: String
+                              - type: If@1
+                                description: no metering point of the customer takes part
+                                path: $.key.participatingMeteringPoints[0].RtId
+                                operator: Equals
+                                value: null
+                                valueType: String
+                                transformations:
+                                  - type: SetPrimitiveValue@1
+                                    targetPath: $.updates.skipped.reason
+                                    value: NOT_PARTICIPATING
+                                    valueType: String
+                          - type: If@1
+                            description: at least one billable metering point
+                            path: $.key.billableMeteringPoints[0].RtId
+                            operator: NotEquals
+                            value: null
+                            valueType: String
+                            transformations:
+                              - type: If@1
+                                description: if no billing document
+                                path: $.key.billingDocument[0].Items[0].RtId
+                                operator: Equals
+                                value: null
+                                valueType: String
+                                transformations:
+                                  - type: CreateUpdateInfo@1
+                                    targetPath: $.updates._items
+                                    updateKind: INSERT
+                                    ckTypeId: EnergyCommunity/BillingDocument
+                                    rtIdPath: $.rtId
+                                    generateRtId: true
+                                    attributeUpdates:
+                                      - attributeName: CustomerNumber
+                                        attributeValueType: String
+                                        valuePath: $.key.Attributes.CustomerNumber
+                                      - attributeName: TaxProcedureCreditNote
+                                        attributeValueType: Enum
+                                        valuePath: $.key.Attributes.TaxProcedureCreditNote
+                                      - attributeName: Contact
+                                        attributeValueType: Record
+                                        valuePath: $.key.Attributes.Contact
+                                      - attributeName: BankAccount
+                                        attributeValueType: Record
+                                        valuePath: $.key.Attributes.BankAccount
+                                      - attributeName: TimeRange.From
+                                        attributeValueType: DateTime
+                                        valuePath: $.full.body.timeRange.from
+                                      - attributeName: TimeRange.To
+                                        attributeValueType: DateTime
+                                        valuePath: $.full.body.timeRange.to
+                                      - attributeName: BillingType
+                                        attributeValueType: Enum
+                                        value: "Debit"
+                                      - attributeName: GrossTotal
+                                        attributeValueType: Double
+                                        value: 0.0
+                                      - attributeName: BillingDocumentState
+                                        attributeValueType: Enum
+                                        value: "Draft"
+                                      - attributeName: DocumentDate
+                                        attributeValueType: DateTime
+                                        valuePath: $.full.body.documentDate
+                                  - type: CreateAssociationUpdate@1
+                                    targetPath: $.updates._assocUpdateItems
+                                    targetValueKind: Array
+                                    targetValueWriteMode: Append
+                                    updateKind: CREATE
+                                    originRtIdPath: $.updates._items.RtEntity.RtId
+                                    originCkTypeIdPath: $.updates._items.RtEntity.CkTypeId
+                                    targetRtIdPath: $.key.RtId
+                                    targetCkTypeIdPath: $.key.CkTypeId.SemanticVersionedFullName
+                                    associationRoleId: EnergyCommunity/AssignedBilling
+                      - type: Flatten@1
+                        path: $.updates[*]._items
+                        targetPath: $.result.items
+                        targetValueKind: Simple
+                        targetValueWriteMode: Overwrite
+                      - type: Flatten@1
+                        path: $.updates[*]._assocUpdateItems[*]
+                        targetPath: $.result.assocUpdateItems
+                        targetValueKind: Simple
+                        targetValueWriteMode: Overwrite
+                      - type: Flatten@1
+                        path: $.updates[*].skipped
+                        targetPath: $.skipped
+                      - type: Project@1
+                        fields:
+                          - path: "$.customers"
+                          - path: "$.updates"
+                      - type: ApplyChanges@2
+                        identity: ServiceAccount  # AB#5627: run as the pipeline service account, not as the route caller
+                        entityUpdatesPath: $.result.items # Path to the array of update info objects
+                        associationUpdatesPath: $.result.assocUpdateItems # Path to the array of association update info objects
+                      # Reached only when a customer to bill exists (AB#4665).
+                      - type: SetPrimitiveValue@1
+                        targetPath: $.status
+                        value: ok
+                        valueType: String
+                      - type: SetPrimitiveValue@1
+                        targetPath: $.message
+                        value: "Billing documents created for the customers that take part in the period."
+                        valueType: String
+                      # AB#10441: the creation message only when a document was inserted. Otherwise the
+                      # message names the reason class: customers skipped (skipped lists them with the reason
+                      # NOT_PARTICIPATING / NO_BILLABLE_POSITIONS), else every document of the period exists.
+                      # status stays ok: the run succeeded, it had nothing to create.
+                      - type: If@1
+                        description: "no billing document was inserted (AB#10441)"
+                        path: $.result.items[0].RtEntity.RtId
+                        operator: Equals
+                        value: null
+                        valueType: String
+                        transformations:
+                          - type: SetPrimitiveValue@1
+                            targetPath: $.message
+                            value: "No billing document was created: every billing document of the period already exists."
+                            valueType: String
+                          - type: If@1
+                            description: "customers were skipped (AB#10441)"
+                            path: $.skipped[0].reason
+                            operator: NotEquals
+                            value: null
+                            valueType: String
+                            transformations:
+                              - type: SetPrimitiveValue@1
+                                targetPath: $.message
+                                value: "No billing document was created: the customers without a billing document of the period were skipped (see skipped)."
+                                valueType: String
+
+        # AB#5627: the adapter answers the HTTP call with the final data context verbatim -
+        # request headers, principal, body and every intermediate result. Reduce it to
+        # status, message, result.items (the EC app reads them), skipped and warnings
+        # (missing fields are skipped).
+        - type: Project@1
+          description: Shape the HTTP response body
+          clear: true
+          fields:
+            - path: $.status
+              inclusion: true
+            - path: $.message
+              inclusion: true
+            - path: $.incompleteMeteringPoints
+              inclusion: true
+            - path: $.result.items
+              inclusion: true
+            - path: $.skipped
+              inclusion: true
+            - path: $.warnings
+              inclusion: true
+  - id: System.Communication/StatusMessage-1
+- rtId: 68332a6f8c1ba1f712e75666
+  rtCreationDateTime: 2025-05-25T14:34:23.4640000Z
+  rtChangedDateTime: 2025-07-06T18:48:57.1490000Z
+  ckTypeId: System.Communication/DataFlow-1
+  associations: []
+  attributes:
+  - id: System/Name-1
+    value: energy-create-billing-documents
+  - id: System/Description-1
