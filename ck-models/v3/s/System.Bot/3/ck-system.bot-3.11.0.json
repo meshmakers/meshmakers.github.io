@@ -1,0 +1,1271 @@
+{
+  "$schema": "https://schemas.meshmakers.cloud/construction-kit-compiled.schema.json",
+  "dependencies": [
+    "System-2.11.0"
+  ],
+  "dependencyRanges": [
+    {
+      "range": "System-[2.5,3.0)",
+      "floor": "2.5.0",
+      "usedSurface": [
+        "System@2/Enabled-1",
+        "System@2/Entity-1",
+        "System@2/Name-1"
+      ],
+      "usedSurfaceHash": "sha256:ad18a6d20179b13d7dab532aae52ab326c8accfb923d0569393be5af102d5529"
+    }
+  ],
+  "minEngineVersion": "3.5.71",
+  "types": [
+    {
+      "isCollectionRoot": true,
+      "typeId": "AttributeAggregateConfiguration-1",
+      "derivedFromCkTypeId": "System@2/Entity-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "associations": [
+        {
+          "id": "System.Bot-3.11.0/Configures-1",
+          "targetCkTypeId": "System@2/Entity-1"
+        }
+      ],
+      "enableChangeStreamPreAndPostImages": false,
+      "derivable": "Any",
+      "attributes": [
+        {
+          "id": "System@2/Enabled-1",
+          "name": "IsAutoCompleteEnabled",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/AutoCompleteFilter-1",
+          "name": "AutoCompleteFilter",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/AutoCompleteLimit-1",
+          "name": "AutoCompleteLimit",
+          "isOptional": false
+        }
+      ]
+    },
+    {
+      "isCollectionRoot": true,
+      "typeId": "Fixup-1",
+      "derivedFromCkTypeId": "System@2/Entity-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "enableChangeStreamPreAndPostImages": false,
+      "derivable": "Any",
+      "attributes": [
+        {
+          "id": "System@2/Enabled-1",
+          "name": "Enabled",
+          "isOptional": false
+        },
+        {
+          "id": "System@2/Name-1",
+          "name": "Name",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/Fixup.Order-1",
+          "name": "Order",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/Fixup.Script-1",
+          "name": "Script",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/Fixup.IsApplied-1",
+          "name": "IsApplied",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/Fixup.AppliedAt-1",
+          "name": "AppliedAt",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/Fixup.Output-1",
+          "name": "Output",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/Fixup.Error-1",
+          "name": "Error",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/Fixup.IsSuccess-1",
+          "name": "IsSuccess",
+          "isOptional": true
+        }
+      ]
+    },
+    {
+      "isCollectionRoot": true,
+      "typeId": "TenantRepository-1",
+      "derivedFromCkTypeId": "System@2/Entity-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "enableChangeStreamPreAndPostImages": false,
+      "description": "The repository (database) of the tenant; hosts the backup methods of the bot service.",
+      "methods": [
+        {
+          "methodId": "Dump-1",
+          "kind": "Static",
+          "description": "Starts a backup (dump) of the whole tenant repository and returns an operation handle. Progress and the download reference are read through runtime.operations. A dump contains all data of the tenant.",
+          "parameters": [
+            {
+              "name": "includeArchiveData",
+              "valueType": "Boolean",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Also bundle the archive (stream data) rows of the tenant into an .octobak.zip container. Default false (MongoDB dump only)."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/RepositoryDumpResult-1"
+          },
+          "errors": [
+            {
+              "code": "DUMP_FAILED",
+              "description": "The dump job failed; the parameter jobId names the job, system/v1/jobs shows its error."
+            },
+            {
+              "code": "DUMP_INTERRUPTED",
+              "description": "The dump job was interrupted (the bot service stopped while it ran) and is not started again."
+            }
+          ],
+          "authorization": {
+            "roles": [
+              "TenantManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service",
+            "mode": "async"
+          }
+        },
+        {
+          "methodId": "Restore-1",
+          "kind": "Static",
+          "description": "Restores the tenant repository from an uploaded backup (dump .tar.gz or .octobak.zip) and returns an operation handle. The tenant database is replaced. Progress and the result are read through runtime.operations.",
+          "parameters": [
+            {
+              "name": "tusFileId",
+              "valueType": "String",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Id of the completed upload of the backup file ({tenantId}/v1/tus-upload)."
+            },
+            {
+              "name": "databaseName",
+              "valueType": "String",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Name of the tenant database that is restored."
+            },
+            {
+              "name": "oldDatabaseName",
+              "valueType": "String",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Name of the database in the backup, when it differs from databaseName."
+            },
+            {
+              "name": "restoreArchiveData",
+              "valueType": "Boolean",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Also restore the archive (stream data) rows of an .octobak.zip backup. Default false (MongoDB only)."
+            },
+            {
+              "name": "overrideForeignOwnership",
+              "valueType": "Boolean",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Deliberate administrator override: overwrite a tenant database that records another OctoMesh instance on the same MongoDB server as its owner while no instance registers it any more, instead of refusing it (logged at WARN). A database another instance still registers, and another instance\u0027s system database, are refused even with the override. Default false."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/RepositoryRestoreResult-1"
+          },
+          "errors": [
+            {
+              "code": "UPLOAD_NOT_FOUND",
+              "description": "No complete, non-empty upload with this id exists for the tenant; the parameter reason says which."
+            },
+            {
+              "code": "RESTORE_FAILED",
+              "description": "The restore job failed; the parameter jobId names the job, system/v1/jobs shows its error."
+            },
+            {
+              "code": "RESTORE_INTERRUPTED",
+              "description": "The restore job was interrupted (the bot service stopped while it ran) and is not started again; the tenant database may be partly restored."
+            }
+          ],
+          "authorization": {
+            "roles": [
+              "TenantManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service",
+            "mode": "async"
+          }
+        },
+        {
+          "methodId": "ExportArchiveData-1",
+          "kind": "Static",
+          "description": "Exports the data rows of an archive of the tenant to a downloadable ZIP and returns an operation handle. Progress, the row count and the download reference are read through runtime.operations.",
+          "parameters": [
+            {
+              "name": "archiveRtId",
+              "valueType": "String",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Runtime id of the archive (System.StreamData/Archive)."
+            },
+            {
+              "name": "fromUtc",
+              "valueType": "DateTime",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Inclusive lower bound of the exported time window (UTC). Without both bounds the whole archive is exported."
+            },
+            {
+              "name": "toUtc",
+              "valueType": "DateTime",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Exclusive upper bound of the exported time window (UTC)."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/ArchiveDataExportResult-1"
+          },
+          "errors": [
+            {
+              "code": "ARCHIVE_EXPORT_FAILED",
+              "description": "The export job failed (e.g. unknown archive, stream data off); the parameter jobId names the job, system/v1/jobs shows its error."
+            },
+            {
+              "code": "ARCHIVE_EXPORT_INTERRUPTED",
+              "description": "The export job was interrupted (the bot service stopped while it ran) and is not started again."
+            }
+          ],
+          "authorization": {
+            "roles": [
+              "TenantManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service",
+            "mode": "async"
+          }
+        },
+        {
+          "methodId": "ImportArchiveData-1",
+          "kind": "Static",
+          "description": "Imports the rows of an uploaded archive data export into a disabled archive of the tenant and returns an operation handle. Progress and the row count are read through runtime.operations.",
+          "parameters": [
+            {
+              "name": "tusFileId",
+              "valueType": "String",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Id of the completed upload of the export ZIP ({tenantId}/v1/tus-upload)."
+            },
+            {
+              "name": "archiveRtId",
+              "valueType": "String",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Runtime id of the target archive (System.StreamData/Archive); it must be disabled and provisioned."
+            },
+            {
+              "name": "mode",
+              "valueType": "Enum",
+              "valueCkEnumId": "System.Bot-3.11.0/ArchiveImportMode-1",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "InsertOnly (default) or Upsert."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/ArchiveDataImportResult-1"
+          },
+          "errors": [
+            {
+              "code": "UPLOAD_NOT_FOUND",
+              "description": "No complete, non-empty upload with this id exists for the tenant; the parameter reason says which."
+            },
+            {
+              "code": "ARCHIVE_IMPORT_FAILED",
+              "description": "The import job failed (e.g. schema mismatch, archive not disabled); the parameter jobId names the job, system/v1/jobs shows its error."
+            },
+            {
+              "code": "ARCHIVE_IMPORT_INTERRUPTED",
+              "description": "The import job was interrupted (the bot service stopped while it ran) and is not started again; rows read before may be written."
+            }
+          ],
+          "authorization": {
+            "roles": [
+              "TenantManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service",
+            "mode": "async"
+          }
+        },
+        {
+          "methodId": "ImportCk-1",
+          "kind": "Static",
+          "description": "Imports an uploaded construction kit model (compiled json/yaml, a zip of one, or a zip of a source ConstructionKit folder) into the tenant and returns an operation handle. The asset repository judges the file first (draft compile, service-managed models, tenant upgrade guard); progress and the job id are read through runtime.operations.",
+          "parameters": [
+            {
+              "name": "tusFileId",
+              "valueType": "String",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Id of the completed upload of the model file ({tenantId}/v1/tus-upload)."
+            },
+            {
+              "name": "fileName",
+              "valueType": "String",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Original file name; its extension decides json, yaml or zip. Default: the name in the upload metadata."
+            },
+            {
+              "name": "forceBreakingUpdate",
+              "valueType": "Boolean",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Import even if it breaks an installed model (logged at WARN with the blockers). Default false."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/CkImportResult-1"
+          },
+          "errors": [
+            {
+              "code": "UPLOAD_NOT_FOUND",
+              "description": "No complete, non-empty upload with this id exists for the tenant; the parameter reason says which."
+            },
+            {
+              "code": "CK_MODEL_COMPILE_FAILED",
+              "description": "The source draft does not compile; the parameter details names the first errors, the parameters errors and warnings carry every finding as JSON with the members of the REST refusal, fileName the refused file."
+            },
+            {
+              "code": "CK_SERVICE_MANAGED_MODEL",
+              "description": "The file holds a service-managed model (System, System.*); they are imported by the services only."
+            },
+            {
+              "code": "CK_UPGRADE_BLOCKED",
+              "description": "The import would break an installed model and forceBreakingUpdate is not set; the parameter details names the blockers, the parameters blockers and updateSet carry them as JSON with the members of the REST refusal."
+            },
+            {
+              "code": "CK_IMPORT_INVALID",
+              "description": "The file cannot be read as a construction kit model; the parameter message says why."
+            },
+            {
+              "code": "CK_IMPORT_FAILED",
+              "description": "The import job failed; the parameter jobId names the job, the parameter message carries its exception message."
+            },
+            {
+              "code": "CK_IMPORT_INTERRUPTED",
+              "description": "The import job was interrupted (the bot service stopped while it ran) and is not started again."
+            }
+          ],
+          "authorization": {
+            "roles": [
+              "DataModelManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service",
+            "mode": "async"
+          }
+        },
+        {
+          "methodId": "ImportFromCatalog-1",
+          "kind": "Static",
+          "description": "Imports one or more construction kit models of a catalog into the tenant, in the given order as one job, and returns an operation handle. The asset repository judges the whole set first (service-managed models, system compatibility, tenant upgrade guard); progress and the job id are read through runtime.operations.",
+          "parameters": [
+            {
+              "name": "catalogName",
+              "valueType": "String",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Name of the catalog."
+            },
+            {
+              "name": "modelIds",
+              "valueType": "StringArray",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Model ids with version (Name-x.y.z) in import order; dependencies first."
+            },
+            {
+              "name": "forceBreakingUpdate",
+              "valueType": "Boolean",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "Import even if the set breaks an installed model (logged at WARN with the blockers). Default false."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/CkImportResult-1"
+          },
+          "errors": [
+            {
+              "code": "CK_SERVICE_MANAGED_MODEL",
+              "description": "A service-managed model (System, System.*) is in the set, by requested id or by catalog content; the whole set is refused."
+            },
+            {
+              "code": "CK_SYSTEM_INCOMPATIBLE",
+              "description": "A model needs a System version the tenant does not have; the parameter message says which."
+            },
+            {
+              "code": "CK_UPGRADE_BLOCKED",
+              "description": "The set would break an installed model and forceBreakingUpdate is not set; the parameter details names the blockers, the parameters blockers and updateSet carry them as JSON with the members of the REST refusal."
+            },
+            {
+              "code": "CK_CATALOG_MODEL_NOT_FOUND",
+              "description": "A model is not in the catalog; the parameter message names it."
+            },
+            {
+              "code": "CK_IMPORT_INVALID",
+              "description": "The request is not valid (no catalog name, no model id, unreadable catalog entry); the parameter message says why."
+            },
+            {
+              "code": "CK_IMPORT_FAILED",
+              "description": "The import job failed; the parameter jobId names the job, the parameter message carries its exception message."
+            },
+            {
+              "code": "CK_IMPORT_INTERRUPTED",
+              "description": "The import job was interrupted (the bot service stopped while it ran) and is not started again."
+            }
+          ],
+          "authorization": {
+            "roles": [
+              "DataModelManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service",
+            "mode": "async"
+          }
+        },
+        {
+          "methodId": "ImportRt-1",
+          "kind": "Static",
+          "description": "Imports uploaded runtime data (entities and associations) into the tenant and returns an operation handle. The job runs with the caller\u0027s identity, roles and principal kind (data-permission write rules, blueprint locks, writeAccess blocks); progress and the job id are read through runtime.operations.",
+          "parameters": [
+            {
+              "name": "tusFileId",
+              "valueType": "String",
+              "isOptional": false,
+              "sensitive": false,
+              "description": "Id of the completed upload of the runtime data file ({tenantId}/v1/tus-upload)."
+            },
+            {
+              "name": "importStrategy",
+              "valueType": "Enum",
+              "valueCkEnumId": "System.Bot-3.11.0/RtImportStrategy-1",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "InsertOnly (default) or Upsert."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/RtImportResult-1"
+          },
+          "errors": [
+            {
+              "code": "UPLOAD_NOT_FOUND",
+              "description": "No complete, non-empty upload with this id exists for the tenant; the parameter reason says which."
+            },
+            {
+              "code": "CALLER_IDENTITY_REQUIRED",
+              "description": "The caller has no subject (a client-credentials token); runtime data is imported on behalf of a person only."
+            },
+            {
+              "code": "RT_IMPORT_FAILED",
+              "description": "The import job failed; the parameter jobId names the job, the parameter message carries its exception message."
+            },
+            {
+              "code": "RT_IMPORT_INTERRUPTED",
+              "description": "The import job was interrupted (the bot service stopped while it ran) and is not started again; rows read before may be written."
+            }
+          ],
+          "authorization": {
+            "roles": [
+              "DataModelManagement",
+              "TenantManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service",
+            "mode": "async"
+          }
+        },
+        {
+          "methodId": "GetIndexUpgradeState-1",
+          "kind": "Static",
+          "description": "Returns the state of the paging index upgrade of the tenant: per collection whether its paging indexes are upgraded, the last run, and the pending or running job. Reads only.",
+          "parameters": [
+            {
+              "name": "targetTenantId",
+              "valueType": "String",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "The tenant to act on. Default: the tenant of the call. Another tenant is allowed for a user of its direct parent tenant or of the system tenant; every other target is refused with METHOD_FORBIDDEN, whether it exists or not."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/IndexUpgradeStateResult-1"
+          },
+          "authorization": {
+            "roles": [
+              "TenantManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service"
+          }
+        },
+        {
+          "methodId": "StartIndexUpgrade-1",
+          "kind": "Static",
+          "description": "Starts the paging index upgrade of the tenant and returns the job at once. A tenant with a pending or running job keeps that job. While the build window is closed or switched off only an administrator of the system tenant can start.",
+          "parameters": [
+            {
+              "name": "targetTenantId",
+              "valueType": "String",
+              "isOptional": true,
+              "sensitive": false,
+              "description": "The tenant to act on. Default: the tenant of the call. Another tenant is allowed for a user of its direct parent tenant or of the system tenant; every other target is refused with METHOD_FORBIDDEN, whether it exists or not."
+            }
+          ],
+          "result": {
+            "valueType": "Record",
+            "valueCkRecordId": "System.Bot-3.11.0/IndexUpgradeStartResult-1"
+          },
+          "errors": [
+            {
+              "code": "INDEX_UPGRADE_WINDOW_CLOSED",
+              "description": "The build window is closed or switched off and the caller is not an administrator of the system tenant; no job was created. The parameter reason says window-closed or window-switched-off."
+            },
+            {
+              "code": "INDEX_UPGRADE_SWITCHED_OFF",
+              "description": "The upgrade is switched off on this installation (IndexUpgrade:MaxConcurrent = 0); nobody can start it and no job was created."
+            }
+          ],
+          "authorization": {
+            "roles": [
+              "TenantManagement"
+            ],
+            "allowSelf": false
+          },
+          "execution": {
+            "idempotent": false,
+            "handler": "service"
+          }
+        }
+      ]
+    }
+  ],
+  "associationRoles": [
+    {
+      "id": "Configures-1",
+      "inboundName": "ConfiguredBy",
+      "outboundName": "Configures",
+      "inboundMultiplicity": "N",
+      "outboundMultiplicity": "One",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/SelectedAttributeId-1",
+          "name": "SelectedAttributeId",
+          "isOptional": false
+        }
+      ]
+    }
+  ],
+  "attributes": [
+    {
+      "id": "ArchiveData.RowCount-1",
+      "valueType": "Int64",
+      "isRuntimeState": false,
+      "description": "Number of archive rows written to the export file, or read from the import file."
+    },
+    {
+      "id": "AutoCompleteFilter-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "The filter for auto complete defined by a regex expression."
+    },
+    {
+      "id": "AutoCompleteLimit-1",
+      "valueType": "Int",
+      "defaultValues": [
+        "50"
+      ],
+      "isRuntimeState": false,
+      "description": "The maximum number of items to return from the autocomplete filter and stored at the type attribute\u0027s autoCompleteValues property."
+    },
+    {
+      "id": "CkImport.ModelIds-1",
+      "valueType": "StringArray",
+      "isRuntimeState": false,
+      "description": "Full ids (Name-x.y.z) of the construction kit models the job imports, in import order."
+    },
+    {
+      "id": "CronExpression-1",
+      "valueType": "String",
+      "isRuntimeState": false
+    },
+    {
+      "id": "Fixup.AppliedAt-1",
+      "valueType": "DateTime",
+      "isRuntimeState": false
+    },
+    {
+      "id": "Fixup.Error-1",
+      "valueType": "String",
+      "isRuntimeState": false
+    },
+    {
+      "id": "Fixup.IsApplied-1",
+      "valueType": "Boolean",
+      "defaultValues": [
+        "true"
+      ],
+      "isRuntimeState": false
+    },
+    {
+      "id": "Fixup.IsSuccess-1",
+      "valueType": "Boolean",
+      "isRuntimeState": false
+    },
+    {
+      "id": "Fixup.Order-1",
+      "valueType": "Int",
+      "isRuntimeState": false
+    },
+    {
+      "id": "Fixup.Output-1",
+      "valueType": "String",
+      "isRuntimeState": false
+    },
+    {
+      "id": "Fixup.Script-1",
+      "valueType": "String",
+      "isRuntimeState": false
+    },
+    {
+      "id": "IndexUpgrade.CollectionName-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Name of the collection in the tenant database."
+    },
+    {
+      "id": "IndexUpgrade.Collections-1",
+      "valueType": "RecordArray",
+      "valueCkRecordId": "System.Bot-3.11.0/IndexUpgradeCollection-1",
+      "isRuntimeState": false,
+      "description": "The collections of the tenant that have paging indexes, ordered by name."
+    },
+    {
+      "id": "IndexUpgrade.DurationMs-1",
+      "valueType": "Int64",
+      "isRuntimeState": false,
+      "description": "Duration of the run in milliseconds; empty while it runs."
+    },
+    {
+      "id": "IndexUpgrade.EndedAt-1",
+      "valueType": "DateTime",
+      "isRuntimeState": false,
+      "description": "End of the run (UTC); empty while it runs."
+    },
+    {
+      "id": "IndexUpgrade.Error-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Why the run was deferred or failed, or which indexes are left; at most 2000 characters."
+    },
+    {
+      "id": "IndexUpgrade.IsNew-1",
+      "valueType": "Boolean",
+      "isRuntimeState": false,
+      "description": "True when the call created the job; false when the tenant already had a pending or running job, which was kept."
+    },
+    {
+      "id": "IndexUpgrade.IsUpgraded-1",
+      "valueType": "Boolean",
+      "isRuntimeState": false,
+      "description": "True when no legacy paging index is left (in the tenant, or in the collection)."
+    },
+    {
+      "id": "IndexUpgrade.JobId-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Id of the Hangfire job."
+    },
+    {
+      "id": "IndexUpgrade.JobState-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Pending (waits for its start or its next try) or Running; empty when the tenant has no such job."
+    },
+    {
+      "id": "IndexUpgrade.LastRun-1",
+      "valueType": "Record",
+      "valueCkRecordId": "System.Bot-3.11.0/IndexUpgradeLastRun-1",
+      "isRuntimeState": false,
+      "description": "The last upgrade run of the tenant; empty when there was none."
+    },
+    {
+      "id": "IndexUpgrade.LegacyCategory-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Why the collection still has legacy indexes: Managed (the job upgrades them), ModelNotAvailable (the model of the collection is not Available; no job can change them until it is), Orphaned (no type of the tenant uses the collection as its root; no job can change them) or Unknown (the CK metadata of the tenant could not be read). Empty when the collection is upgraded."
+    },
+    {
+      "id": "IndexUpgrade.LegacyIndexCount-1",
+      "valueType": "Int",
+      "isRuntimeState": false,
+      "description": "Number of paging indexes still in the legacy shape {ckTypeId, attributes, rtState}, decided by the index keys."
+    },
+    {
+      "id": "IndexUpgrade.ModelId-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Id of the model that is not Available (LegacyCategory ModelNotAvailable)."
+    },
+    {
+      "id": "IndexUpgrade.StartedAt-1",
+      "valueType": "DateTime",
+      "isRuntimeState": false,
+      "description": "Start of the run (UTC)."
+    },
+    {
+      "id": "IndexUpgrade.Status-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Status of the run: Running, Succeeded, NothingToDo, Deferred, Interrupted, Incomplete or Failed."
+    },
+    {
+      "id": "IndexUpgrade.Trigger-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "What started the run: tenant-created, after-deploy, window or manual."
+    },
+    {
+      "id": "IndexUpgrade.UpgradedIndexCount-1",
+      "valueType": "Int",
+      "isRuntimeState": false,
+      "description": "Number of paging indexes in the upgraded shape {ckTypeId, attributes, _id, rtState}, decided by the index keys."
+    },
+    {
+      "id": "IndexUpgrade.Warning-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "The legacy indexes no run can change (models not Available, orphaned collections); at most 2000 characters."
+    },
+    {
+      "id": "RepositoryDump.DownloadPath-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Relative path of the download of the dump file on the bot service, {tenantId}/v1/jobs/download?id={jobId}."
+    },
+    {
+      "id": "RepositoryDump.JobId-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Id of the Hangfire job that produced the dump; system/v1/jobs and the download address it."
+    },
+    {
+      "id": "RepositoryRestore.ArchiveCount-1",
+      "valueType": "Int",
+      "isRuntimeState": false,
+      "description": "Number of archives in the restored backup that were handled (restored, skipped or failed); 0 for a MongoDB-only restore."
+    },
+    {
+      "id": "RepositoryRestore.ArchiveRtId-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Runtime id of an archive (System.StreamData/Archive)."
+    },
+    {
+      "id": "RepositoryRestore.Cause-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Why a rollup could not be checked: NoLiveTable, NeverActivated, Disabled, SourceMissing or ArchiveFailed."
+    },
+    {
+      "id": "RepositoryRestore.ClearCacheRequired-1",
+      "valueType": "Boolean",
+      "isRuntimeState": false,
+      "description": "True when the restore committed but a tenant notification failed afterwards: the services may not have set the restored tenant up. Run ClearCache for the tenant; the job result (system/v1/jobs) carries the warning text."
+    },
+    {
+      "id": "RepositoryRestore.FailedArchiveCount-1",
+      "valueType": "Int",
+      "isRuntimeState": false,
+      "description": "Number of archives that could not be restored; the job result (system/v1/jobs) names them."
+    },
+    {
+      "id": "RepositoryRestore.FailedArchives-1",
+      "valueType": "RecordArray",
+      "valueCkRecordId": "System.Bot-3.11.0/RestoreFailedArchive-1",
+      "isRuntimeState": false,
+      "description": "The archives of the backup that could not be restored, each with the (redacted) reason."
+    },
+    {
+      "id": "RepositoryRestore.IsBlocking-1",
+      "valueType": "Boolean",
+      "isRuntimeState": false,
+      "description": "True when the gap keeps the restore-reconcile marker set."
+    },
+    {
+      "id": "RepositoryRestore.NotCheckedRollups-1",
+      "valueType": "RecordArray",
+      "valueCkRecordId": "System.Bot-3.11.0/RestoreNotCheckedRollup-1",
+      "isRuntimeState": false,
+      "description": "The rollups the post-restore reconcile could not check, each with cause, reason and whether it keeps the restore-reconcile marker set."
+    },
+    {
+      "id": "RepositoryRestore.Reason-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "An English text for logs and the CLI (redacted)."
+    },
+    {
+      "id": "RepositoryRestore.RollupRtId-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "Runtime id of a rollup."
+    },
+    {
+      "id": "RepositoryRestore.SecretsToReEnterCount-1",
+      "valueType": "Int",
+      "isRuntimeState": false,
+      "description": "Number of secrets the post-restore secret sweep could not read and that must be entered again; the sweep report names them."
+    },
+    {
+      "id": "RepositoryRestore.Warnings-1",
+      "valueType": "StringArray",
+      "isRuntimeState": false,
+      "description": "Warning texts of the restore (tenant notifications that failed after the commit); never a secret."
+    },
+    {
+      "id": "SelectedAttributeId-1",
+      "valueType": "String",
+      "isRuntimeState": false,
+      "description": "The id of the attribute that is being configured."
+    }
+  ],
+  "records": [
+    {
+      "recordId": "ArchiveDataExportResult-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "Result of an archive data export: the job that produced the export file and where it is downloaded.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/RepositoryDump.JobId-1",
+          "name": "JobId",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryDump.DownloadPath-1",
+          "name": "DownloadPath",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/ArchiveData.RowCount-1",
+          "name": "RowCount",
+          "isOptional": false
+        }
+      ]
+    },
+    {
+      "recordId": "ArchiveDataImportResult-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "Result of an archive data import: the job that imported the rows and how many rows it read from the file.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/RepositoryDump.JobId-1",
+          "name": "JobId",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/ArchiveData.RowCount-1",
+          "name": "RowCount",
+          "isOptional": false
+        }
+      ]
+    },
+    {
+      "recordId": "CkImportResult-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "Result of a construction kit import (ImportCk-1, ImportFromCatalog-1): the job that imported the models and their ids.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/RepositoryDump.JobId-1",
+          "name": "JobId",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/CkImport.ModelIds-1",
+          "name": "ModelIds",
+          "isOptional": false
+        }
+      ]
+    },
+    {
+      "recordId": "IndexUpgradeCollection-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "The paging indexes of one collection of the tenant.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.CollectionName-1",
+          "name": "CollectionName",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.IsUpgraded-1",
+          "name": "IsUpgraded",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.LegacyIndexCount-1",
+          "name": "LegacyIndexCount",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.UpgradedIndexCount-1",
+          "name": "UpgradedIndexCount",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.LegacyCategory-1",
+          "name": "LegacyCategory",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.ModelId-1",
+          "name": "ModelId",
+          "isOptional": true
+        }
+      ]
+    },
+    {
+      "recordId": "IndexUpgradeLastRun-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "The last run of the paging index upgrade of a tenant.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.Status-1",
+          "name": "Status",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.Trigger-1",
+          "name": "Trigger",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.JobId-1",
+          "name": "JobId",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.StartedAt-1",
+          "name": "StartedAt",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.EndedAt-1",
+          "name": "EndedAt",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.DurationMs-1",
+          "name": "DurationMs",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.Error-1",
+          "name": "Error",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.Warning-1",
+          "name": "Warning",
+          "isOptional": true
+        }
+      ]
+    },
+    {
+      "recordId": "IndexUpgradeStartResult-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "Result of the start of a paging index upgrade: the job of the tenant and whether the call created it.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.JobId-1",
+          "name": "JobId",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.IsNew-1",
+          "name": "IsNew",
+          "isOptional": false
+        }
+      ]
+    },
+    {
+      "recordId": "IndexUpgradeStateResult-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "State of the paging index upgrade of a tenant: its collections, the last run and the pending or running job.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.IsUpgraded-1",
+          "name": "IsUpgraded",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.LegacyIndexCount-1",
+          "name": "LegacyIndexCount",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.Collections-1",
+          "name": "Collections",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.LastRun-1",
+          "name": "LastRun",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.JobId-1",
+          "name": "JobId",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/IndexUpgrade.JobState-1",
+          "name": "JobState",
+          "isOptional": true
+        }
+      ]
+    },
+    {
+      "recordId": "RepositoryDumpResult-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "Result of a repository dump: the job that produced it and where the file is downloaded.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/RepositoryDump.JobId-1",
+          "name": "JobId",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryDump.DownloadPath-1",
+          "name": "DownloadPath",
+          "isOptional": false
+        }
+      ]
+    },
+    {
+      "recordId": "RepositoryRestoreResult-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "Result of a repository restore: the job that restored the tenant, the archives of the backup, the secrets to re-enter and whether the tenant needs a ClearCache.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/RepositoryDump.JobId-1",
+          "name": "JobId",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.ArchiveCount-1",
+          "name": "ArchiveCount",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.FailedArchiveCount-1",
+          "name": "FailedArchiveCount",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.SecretsToReEnterCount-1",
+          "name": "SecretsToReEnterCount",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.ClearCacheRequired-1",
+          "name": "ClearCacheRequired",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.FailedArchives-1",
+          "name": "FailedArchives",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.NotCheckedRollups-1",
+          "name": "NotCheckedRollups",
+          "isOptional": true
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.Warnings-1",
+          "name": "Warnings",
+          "isOptional": true
+        }
+      ]
+    },
+    {
+      "recordId": "RestoreFailedArchive-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "An archive of a restored backup that could not be restored.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.ArchiveRtId-1",
+          "name": "ArchiveRtId",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.Reason-1",
+          "name": "Reason",
+          "isOptional": false
+        }
+      ]
+    },
+    {
+      "recordId": "RestoreNotCheckedRollup-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "A rollup the post-restore reconcile could not check.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.RollupRtId-1",
+          "name": "RollupRtId",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.Cause-1",
+          "name": "Cause",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.Reason-1",
+          "name": "Reason",
+          "isOptional": false
+        },
+        {
+          "id": "System.Bot-3.11.0/RepositoryRestore.IsBlocking-1",
+          "name": "IsBlocking",
+          "isOptional": false
+        }
+      ]
+    },
+    {
+      "recordId": "RtImportResult-1",
+      "isFinal": false,
+      "isAbstract": false,
+      "description": "Result of a runtime data import (ImportRt-1): the job that imported the data.",
+      "attributes": [
+        {
+          "id": "System.Bot-3.11.0/RepositoryDump.JobId-1",
+          "name": "JobId",
+          "isOptional": false
+        }
+      ]
+    }
+  ],
+  "enums": [
+    {
+      "enumId": "ArchiveImportMode-1",
+      "useFlags": false,
+      "isExtensible": false,
+      "values": [
+        {
+          "key": 0,
+          "name": "InsertOnly",
+          "description": "Only new rows are inserted; an existing row is kept.",
+          "isExtension": false
+        },
+        {
+          "key": 1,
+          "name": "Upsert",
+          "description": "New rows are inserted and existing rows are overwritten.",
+          "isExtension": false
+        }
+      ],
+      "description": "How an archive data import writes rows whose key exists in the target archive already."
+    },
+    {
+      "enumId": "RtImportStrategy-1",
+      "useFlags": false,
+      "isExtensible": false,
+      "values": [
+        {
+          "key": 0,
+          "name": "InsertOnly",
+          "description": "Only new entities are inserted; an existing entity is an error of the import.",
+          "isExtension": false
+        },
+        {
+          "key": 1,
+          "name": "Upsert",
+          "description": "New entities are inserted and existing ones are updated.",
+          "isExtension": false
+        }
+      ],
+      "description": "How a runtime data import writes entities whose id exists in the tenant already."
+    }
+  ],
+  "modelId": "System.Bot-3.11.0",
+  "ckLanguage": 2
+}
